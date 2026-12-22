@@ -28,7 +28,7 @@ export const sudoMeta: Record<SudoMode, { label: string; short: string; desc: st
 
 export const logKindLabel: Record<LogKind, string> = {
   out: '输出',
-  err: '错误',
+  err: 'stderr',
   sys: '命令',
   info: '说明',
   ok: '成功',

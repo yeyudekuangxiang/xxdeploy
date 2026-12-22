@@ -23,12 +23,13 @@ test:
 e2e:
 	./scripts/e2e/run.sh
 
-# 浏览器版交叉编译
+# 浏览器版交叉编译（与发布工作流相同的 5 个平台）
 dist: web
-	GOOS=windows GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/xxdeploy-windows-amd64.exe .
-	GOOS=linux GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/xxdeploy-linux-amd64 .
-	GOOS=darwin GOARCH=arm64 go build -ldflags "$(LDFLAGS)" -o dist/xxdeploy-darwin-arm64 .
-	GOOS=darwin GOARCH=amd64 go build -ldflags "$(LDFLAGS)" -o dist/xxdeploy-darwin-amd64 .
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/xxdeploy-windows-amd64.exe .
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/xxdeploy-linux-amd64 .
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/xxdeploy-linux-arm64 .
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/xxdeploy-darwin-arm64 .
+	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/xxdeploy-darwin-amd64 .
 
 # 桌面版（Wails v3，需要 wails3 CLI：go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0）
 # 产物在 build/bin/：macOS 为 xxdeploy.app，Windows 为 xxdeploy.exe 与安装程序

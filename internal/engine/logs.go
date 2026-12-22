@@ -99,7 +99,7 @@ var statusLabels = map[string]string{
 // kindLabels 日志行类型在导出文本中的标记。
 var kindLabels = map[string]string{
 	model.LogOut:  "输出",
-	model.LogErr:  "错误",
+	model.LogErr:  "stderr",
 	model.LogSys:  "命令",
 	model.LogInfo: "说明",
 	model.LogOK:   "成功",

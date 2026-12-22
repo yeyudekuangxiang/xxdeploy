@@ -59,7 +59,7 @@ function buf(stepId: string, attempt: number): Buf {
   return b
 }
 function toView(stepId: string, attempt: number, l: LogLine): ViewLine {
-  return { key: `${stepId}#${attempt}#${l.n}`, t: l.t, s: l.s, m: l.m }
+  return { key: `${stepId}#${attempt}#${l.n}`, t: l.t, s: l.s, m: l.m, run: bkey(stepId, attempt) }
 }
 function applyPending(stepId: string, attempt: number, b: Buf) {
   b.pending.sort((x, y) => x.n - y.n)
@@ -266,6 +266,9 @@ const liveText = computed(() => {
   if (r && r.id === lastFinished.value?.id) return cdText
   return ''
 })
+
+// 失败的步骤尝试：其中的 stderr 标红（成功、执行中、已停止的步骤按普通输出显示）
+const failedRuns = computed(() => new Set(runs.value.filter((r) => r.status === 'failed').map((r) => bkey(r.stepId, r.attempt))))
 
 const viewLines = computed<ViewLine[]>(() => {
   void logTick.value
@@ -824,7 +827,7 @@ function stepDur(s: Step) {
                 <button type="button" class="tg icon" aria-label="下载日志" @click="downloadLog"><el-icon><Download /></el-icon></button>
               </el-tooltip>
             </div>
-            <LogViewer v-model:follow="logFollow" class="term-log" height="auto" :lines="viewLines" :show-time="showTime"
+            <LogViewer v-model:follow="logFollow" class="term-log" height="auto" :lines="viewLines" :show-time="showTime" :failed="failedRuns"
               :live="!!liveText" :live-text="liveText" :empty-text="logEmpty" />
           </div>
         </el-card>

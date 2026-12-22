@@ -11,11 +11,15 @@ export interface ViewLine {
   s: LogKind | 'head'
   m: string
   tag?: string
+  /** 所属的步骤尝试（stepId#attempt），用于按步骤结果着色 */
+  run?: string
 }
 
+// failed：失败的步骤尝试。很多工具（docker compose、git、dotnet）把进度和提示写到 stderr，
+// 所以 stderr 只在失败的步骤中标红，其余时候按普通输出的颜色显示。
 const props = withDefaults(
-  defineProps<{ lines: ViewLine[]; showTime?: boolean; height?: string; follow?: boolean; live?: boolean; liveText?: string; emptyText?: string }>(),
-  { showTime: true, height: '100%', follow: true, live: false, liveText: '执行中', emptyText: '暂无输出' },
+  defineProps<{ lines: ViewLine[]; showTime?: boolean; height?: string; follow?: boolean; live?: boolean; liveText?: string; emptyText?: string; failed?: Set<string> }>(),
+  { showTime: true, height: '100%', follow: true, live: false, liveText: '执行中', emptyText: '暂无输出', failed: () => new Set<string>() },
 )
 const emit = defineEmits<{ (e: 'update:follow', v: boolean): void }>()
 
@@ -116,7 +120,7 @@ defineExpose({ toBottom })
       <div v-if="!lines.length && !live" class="empty">{{ emptyText }}</div>
       <div class="spacer" :style="{ height: total * ROW + 'px' }">
         <div class="rows" :style="{ transform: `translateY(${range.start * ROW}px)` }">
-          <div v-for="l in visible" :key="l.key" class="row" :class="'s-' + l.s">
+          <div v-for="l in visible" :key="l.key" class="row" :class="['s-' + l.s, { bad: l.s === 'err' && !!l.run && failed.has(l.run) }]">
             <template v-if="l.s === 'head'">{{ l.m }}</template>
             <template v-else>
               <span v-if="showTime && l.t" class="ts">{{ fmtClock(l.t) }}</span>
@@ -158,9 +162,11 @@ defineExpose({ toBottom })
 .row:hover { background: rgba(255, 255, 255, 0.04); }
 .ts { color: #6b7280; margin-right: 8px; }
 .tag { color: #93c5fd; margin-right: 8px; }
-.src { display: inline-block; width: 34px; color: #4b5563; font-family: -apple-system, 'PingFang SC', sans-serif; font-size: 11px; }
-.s-err .msg { color: #fca5a5; }
-.s-err .src { color: #ef4444; }
+.src { display: inline-block; width: 40px; color: #4b5563; font-family: -apple-system, 'PingFang SC', sans-serif; font-size: 11px; }
+.s-err .msg { color: #cfc8bc; }
+.s-err .src { color: #78716c; }
+.s-err.bad .msg { color: #fca5a5; }
+.s-err.bad .src { color: #ef4444; }
 .s-sys .msg { color: #7dd3fc; }
 .s-sys .src { color: #38bdf8; }
 .s-info .msg { color: #f1f5f9; }

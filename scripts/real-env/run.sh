@@ -35,7 +35,7 @@ die() { echo "✘ $*" >&2; exit 1; }
 step_log() {
   local x=$1 s=$2 mode=${3:-all} n=${4:-0}
   local lines
-  lines=$(api GET "/api/executions/$x/logs?stepId=$s&limit=20000" | jq -r '.lines[] | "  [\({out:"输出",err:"错误",sys:"命令",info:"说明",ok:"成功",warn:"警告",fail:"失败"}[.s] // .s)] \(.m)"')
+  lines=$(api GET "/api/executions/$x/logs?stepId=$s&limit=20000" | jq -r '.lines[] | "  [\({out:"输出",err:"stderr",sys:"命令",info:"说明",ok:"成功",warn:"警告",fail:"失败"}[.s] // .s)] \(.m)"')
   case "$mode" in
     head) printf '%s\n' "$lines" | head -n "$n" ;;
     tail) printf '%s\n' "$lines" | tail -n "$n" ;;

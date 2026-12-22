@@ -3,10 +3,23 @@
 /web/node_modules/
 /web/dist/*
 !/web/dist/.gitkeep
-.DS_Store
 
 # 桌面版（Wails）构建产物
 /build/bin/
 /.task/
 *.syso
 /build/windows/nsis/MicrosoftEdgeWebview2Setup.exe
+
+# 编辑器、IDE 与系统文件
+.idea/
+*.iml
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# 本地日志与环境变量文件
+*.log
+.env
+.env.*
