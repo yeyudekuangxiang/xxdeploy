@@ -490,7 +490,7 @@ func remoteHint(p Proc) string {
 		return false
 	}
 	switch {
-	case has("a password is required", "a terminal is required", "no tty present"):
+	case has("a password is required", "a terminal is required", "no tty present", "authentication failed: interaction required"):
 		return "sudo 需要输入密码。请在目标机 sudoers 中为登录用户免密授权该命令（可在流程编辑页点击「预检」查看建议的 sudoers 配置）"
 	case has("is not allowed to execute", "is not in the sudoers file", "may not run sudo"):
 		return "sudoers 中没有授权该命令（命令和参数必须与授权完全一致，可点击「预检」查看建议配置）"

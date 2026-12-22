@@ -64,7 +64,7 @@ var customRemote = &Action{
 	},
 	Params: []Param{
 		{Key: "command", Label: "远程命令", Type: TTextarea, Required: true, Shell: true, Placeholder: "如 df -h /var/www",
-			Help: "变量会自动转义；需要原样插入时写 {{Name|raw}}。sudo 请写成 sudo -n，避免等待密码挂起"},
+			Help: "变量会自动转义；需要原样插入时写 {{Name|raw}}。sudo 请写成 sudo -n，避免等待密码挂起；「预检」会检查命令是否存在、sudo 是否已免密授权"},
 		{Key: "workDir", Label: "远程工作目录", Type: TPath, Remote: true, Placeholder: "可选，执行前 cd 到该目录"},
 		{Key: "remoteTimeout", Label: "远程 timeout 保护", Type: TBool, Default: "true", Advanced: true, Help: "目标机没有 timeout 命令时请关闭"},
 	},

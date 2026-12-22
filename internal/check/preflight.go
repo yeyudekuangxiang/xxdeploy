@@ -319,6 +319,7 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 	execID := execTime.Format("20060102-150405") + "-pre"
 	r := actions.NewResolver(p, render.Env{Settings: s, ExecutionID: execID, ExecTime: execTime, LookupEnv: lookupEnv, Server: srv})
 	var steps []stepVals
+	scans := map[*model.Step]actions.ShellScan{} // 自定义远程命令中执行的命令与 sudo 调用
 	tools := map[string]bool{}
 	usesWork := false
 	for i := range p.Steps {
@@ -329,6 +330,9 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 		}
 		v, _ := actions.Resolve(a, st, r)
 		steps = append(steps, stepVals{st, a, v})
+		if a.ID == model.ActionCustomRemote {
+			scans[st] = actions.ScanShell(v.Get("command"))
+		}
 		if a.Output != nil && !a.Output.Remote {
 			usesWork = true
 		}
@@ -458,7 +462,29 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 	var sb strings.Builder
 	sb.WriteString(`existing() { d=$1; while [ ! -e "$d" ] && [ "$d" != "/" ]; do d=$(dirname "$d"); done; echo "$d"; }; `)
 	sb.WriteString(`echo "__OS__ $(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME") $(uname -m)"; echo "__UID__ $(id -u)"; echo "__USER__ $(id -un)"; echo "__GROUPS__ $(id -nG)"; `)
-	sb.WriteString(`for c in rsync timeout tar sha256sum systemctl journalctl cmp curl dotnet cp; do p=$(command -v "$c" 2>/dev/null) && echo "__CMD__ $c $p"; done; `)
+	sb.WriteString(`for c in rsync timeout tar sha256sum systemctl journalctl cmp curl dotnet cp sudo; do p=$(command -v "$c" 2>/dev/null) && echo "__CMD__ $c $p"; done; `)
+	// 自定义远程命令用到的命令（另外查找全小写的写法，用于提示大小写写错）；sudo 执行的命令可能只在 sbin 目录里
+	var userCmds []string
+	seenCmd := map[string]bool{}
+	for _, sv := range steps {
+		for _, n := range scans[sv.step].Names {
+			for _, c := range []string{n, strings.ToLower(n)} {
+				if !seenCmd[c] {
+					seenCmd[c] = true
+					userCmds = append(userCmds, render.Quote(c))
+				}
+			}
+		}
+	}
+	if len(userCmds) > 0 {
+		sb.WriteString(`for c in ` + strings.Join(userCmds, " ") + `; do p=$(command -v "$c" 2>/dev/null) || ` +
+			`p=$(for d in /usr/local/sbin /usr/sbin /sbin; do [ -x "$d/$c" ] && echo "$d/$c" && break; done); [ -n "$p" ] && echo "__UCMD__ $c $p"; done; `)
+	}
+	for i, sv := range steps {
+		if _, ok := scans[sv.step]; ok && sv.v.Get("workDir") != "" {
+			fmt.Fprintf(&sb, `[ -d %s ] && echo "__UWD__ %d yes" || echo "__UWD__ %d no"; `, render.Quote(sv.v.Get("workDir")), i, i)
+		}
+	}
 	if appDir != "" {
 		sb.WriteString(`[ -d ` + render.Quote(appDir) + ` ] && echo "__APPDIR__ yes" || echo "__APPDIR__ no"; `)
 		sb.WriteString(`echo "__DFAPP__ $(df -Pk "$(existing ` + render.Quote(appDir) + `)" 2>/dev/null | tail -n 1)"; `)
@@ -525,6 +551,69 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 	}
 	if has["timeout"] == "" {
 		add("远程 timeout", "warn", "目标机没有 timeout 命令：远程命令没有超时保护，取消后可能继续运行")
+	}
+
+	// 自定义远程命令：用到的命令、工作目录
+	userPath := map[string]string{}
+	for _, l := range m["UCMD"] {
+		if name, p, ok := strings.Cut(l, " "); ok {
+			userPath[name] = p
+		}
+	}
+	workDirOK := map[int]bool{}
+	for _, l := range m["UWD"] {
+		if f := strings.Fields(l); len(f) == 2 {
+			n, _ := strconv.Atoi(f[0])
+			workDirOK[n] = f[1] == "yes"
+		}
+	}
+	for i, sv := range steps {
+		sc, ok := scans[sv.step]
+		if !ok {
+			continue
+		}
+		status := "ok"
+		var problems, found []string
+		if d := sv.v.Masked("workDir"); d != "" && !workDirOK[i] {
+			status = "fail"
+			problems = append(problems, fmt.Sprintf("远程工作目录 %s 不存在（执行前会先 cd 到这个目录）", d))
+		}
+		var missing []string
+		for _, n := range sc.Names {
+			switch p := userPath[n]; {
+			case p == "":
+				if lower := strings.ToLower(n); lower != n && userPath[lower] != "" {
+					n += fmt.Sprintf("（命令区分大小写，应为 %s）", lower)
+				}
+				missing = append(missing, n)
+			case strings.Contains(p, "/"):
+				found = append(found, n+"（"+p+"）")
+			default:
+				found = append(found, n) // shell 内置命令
+			}
+		}
+		if len(missing) > 0 {
+			msg := "目标机上找不到命令 " + strings.Join(missing, "、") + "，执行时会报 command not found"
+			if sc.ChangesPath {
+				msg = "目标机上找不到命令 " + strings.Join(missing, "、") + "（命令中修改了 PATH 或读取了其他脚本，执行时也许能找到）"
+				if status == "ok" {
+					status = "warn"
+				}
+			} else {
+				status = "fail"
+			}
+			problems = append(problems, msg)
+		}
+		switch {
+		case len(problems) > 0:
+			add("远程命令："+sv.step.Name, status, "%s", strings.Join(problems, "\n"))
+		case len(found) > 0:
+			detail := "用到的命令都在：" + strings.Join(found, "、")
+			if d := sv.v.Masked("workDir"); d != "" {
+				detail = "工作目录 " + d + " 存在；" + detail
+			}
+			add("远程命令："+sv.step.Name, "ok", "%s", detail)
+		}
 	}
 
 	// 应用目录、服务、磁盘
@@ -635,73 +724,121 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 		break
 	}
 
-	// 5. sudo 授权
+	// 5. sudo 授权：预置操作需要 sudo 的命令，以及自定义远程命令中的 sudo
 	if root {
 		add("sudo 授权", "ok", "登录用户为 root，不需要 sudo")
 		return out
 	}
 	hasCmd := func(c string) bool { return has[c] != "" }
+	masker := render.NewMasker(r.Secrets())
 	type sudoCheck struct {
-		step string
-		cmd  actions.Pair
+		step  string
+		runAs string   // 为空表示 root
+		argv  []string // 命令与参数
+		shown string   // 展示用（已脱敏）
 	}
 	var checks []sudoCheck
 	seen := map[string]bool{}
+	addCheck := func(ck sudoCheck) {
+		if key := ck.runAs + "\x00" + strings.Join(ck.argv, "\x00"); !seen[key] {
+			seen[key] = true
+			checks = append(checks, ck)
+		}
+	}
 	for _, sv := range steps {
 		for _, cmd := range actions.SudoCommands(sv.act, sv.v, hasCmd) {
-			if !seen[cmd.Real] {
-				seen[cmd.Real] = true
-				checks = append(checks, sudoCheck{sv.step.Name, cmd})
+			if argv, err := render.SplitWords(strings.TrimPrefix(cmd.Real, "sudo -n ")); err == nil && len(argv) > 0 {
+				addCheck(sudoCheck{sv.step.Name, "", argv, cmd.Masked})
 			}
+		}
+		for _, call := range scans[sv.step].Sudo {
+			shown := masker.Mask(call.Text)
+			if call.Why != "" {
+				add("sudo 授权："+sv.step.Name, "warn", "%s：%s。请确认已免密授权，否则执行时会因为需要密码而失败", call.Why, shown)
+				continue
+			}
+			addCheck(sudoCheck{sv.step.Name, call.RunAs, call.Argv, shown})
 		}
 	}
 	if len(checks) == 0 {
 		return out
 	}
+	if has["sudo"] == "" {
+		add("sudo 授权", "fail", "目标机没有 sudo 命令，「%s」等步骤需要用 sudo 执行", checks[0].step)
+		return out
+	}
+	// sudo -l 只说明是否允许执行，-l -l 才能看出匹配的规则是否免密（见 sudo.go）；最后列出全部权限供较早的 sudo 版本对照
 	var script strings.Builder
 	for i, ck := range checks {
-		inner := strings.TrimPrefix(ck.cmd.Real, "sudo -n ")
-		fmt.Fprintf(&script, `if sudo -n -l %s >/dev/null 2>&1; then echo "__SUDO__ %d ok"; else echo "__SUDO__ %d no"; fi; `, inner, i, i)
+		args := make([]string, len(ck.argv))
+		for j, a := range ck.argv {
+			args[j] = render.Quote(a)
+		}
+		if ck.runAs != "" {
+			args = append([]string{"-u", render.Quote(ck.runAs)}, args...)
+		}
+		fmt.Fprintf(&script, `o=$(LC_ALL=C sudo -n -l -l %s 2>&1); echo "__SUDO__ %d $?"; printf '%%s\n' "$o" | sed 's/^/__SUDO%dO__ /'; `, strings.Join(args, " "), i, i)
 	}
+	script.WriteString(`LC_ALL=C sudo -n -l -l 2>/dev/null | sed 's/^/__SUDOL__ /'`)
 	sout, _, _, err := runRemote(ctx, c, script.String())
 	if err != nil {
 		add("sudo 授权", "fail", "检查 sudo 授权失败：%v", err)
 		return out
 	}
-	allowed := map[int]bool{}
-	for _, l := range markers(sout)["SUDO"] {
-		if f := strings.Fields(l); len(f) == 2 && f[1] == "ok" {
+	sm := markers(sout)
+	codes := map[int]int{}
+	for _, l := range sm["SUDO"] {
+		if f := strings.Fields(l); len(f) == 2 {
 			n, _ := strconv.Atoi(f[0])
-			allowed[n] = true
+			codes[n], _ = strconv.Atoi(f[1])
 		}
 	}
+	policy := parseSudoList(sm["SUDOL"])
 	user := first(m, "USER")
 	timeStr := execTime.Format("20060102-150405")
 	var suggest []string
 	for i, ck := range checks {
 		name := "sudo 授权：" + ck.step
-		if allowed[i] {
-			add(name, "ok", "已授权：%s", ck.cmd.Masked)
+		code, ok := codes[i]
+		if !ok {
+			add(name, "fail", "检查 sudo 授权失败：%s", ck.shown)
 			continue
 		}
-		add(name, "fail", "未授权（执行时会因为需要密码而失败）：%s", ck.cmd.Masked)
-		words, err := render.SplitWords(strings.TrimPrefix(ck.cmd.Real, "sudo -n "))
-		if err != nil || len(words) == 0 {
+		switch state, rule := sudoVerdict(code, sm[fmt.Sprintf("SUDO%dO", i)], policy, ck.runAs); state {
+		case sudoOK:
+			add(name, "ok", "已免密授权：%s", ck.shown)
 			continue
+		case sudoUnknown:
+			add(name, "warn", "sudoers 允许执行，但无法确认是否免密（规则写法预检无法判断）：%s", ck.shown)
+			continue
+		case sudoPassword:
+			add(name, "fail", "sudoers 允许执行，但匹配到的规则 %s 需要密码，执行时会因为需要密码而失败：%s", rule, ck.shown)
+		default:
+			add(name, "fail", "未授权（执行时会因为需要密码而失败）：%s", ck.shown)
 		}
-		bin := has[words[0]]
-		if bin == "" {
-			bin = "/usr/bin/" + words[0]
+		bin := ck.argv[0]
+		if !strings.HasPrefix(bin, "/") {
+			bin = has[bin]
+			if bin == "" {
+				bin = userPath[ck.argv[0]]
+			}
+			if !strings.HasPrefix(bin, "/") {
+				bin = "/usr/bin/" + ck.argv[0]
+			}
 		}
 		parts := []string{bin}
-		for _, w := range words[1:] {
+		for _, w := range ck.argv[1:] {
 			w = strings.ReplaceAll(strings.ReplaceAll(w, timeStr, "*"), execID, "*")
 			parts = append(parts, sudoersEscape(w))
 		}
-		suggest = append(suggest, fmt.Sprintf("%s ALL=(root) NOPASSWD: %s", user, strings.Join(parts, " ")))
+		runAs := ck.runAs
+		if runAs == "" {
+			runAs = "root"
+		}
+		suggest = append(suggest, masker.Mask(fmt.Sprintf("%s ALL=(%s) NOPASSWD: %s", user, runAs, strings.Join(parts, " "))))
 	}
 	if len(suggest) > 0 {
-		add("建议的 sudoers 配置", "warn", "请管理员在目标机上执行 sudo visudo -f /etc/sudoers.d/xxdeploy，添加：\n%s", strings.Join(suggest, "\n"))
+		add("建议的 sudoers 配置", "warn", "请管理员在目标机上执行 sudo visudo -f /etc/sudoers.d/xxdeploy，添加：\n%s\n（这个文件排在 sudoers 的最后，其中的免密规则优先于 %%sudo ALL=(ALL:ALL) ALL 这类需要密码的规则）", strings.Join(suggest, "\n"))
 	}
 	return out
 }
