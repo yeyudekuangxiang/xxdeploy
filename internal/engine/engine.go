@@ -57,10 +57,11 @@ type Engine struct {
 	defaultWorkRoot string
 	lookupEnv       func(string) (string, bool)
 
-	mu    sync.Mutex
-	runs  map[string]*activeRun // 执行 ID → 运行中的循环
-	pipes map[string]string     // 流程 ID → 运行中的执行 ID
-	locks map[string]*sync.Mutex
+	mu       sync.Mutex
+	runs     map[string]*activeRun // 执行 ID → 运行中的循环
+	pipes    map[string]string     // 流程 ID → 运行中的执行 ID
+	locks    map[string]*sync.Mutex
+	sessions map[string]*actions.Session // 执行 ID → 共享 SSH 会话（执行结束时关闭）
 
 	ctx    context.Context
 	stop   context.CancelFunc
@@ -120,6 +121,7 @@ func New(o Options) *Engine {
 		runs:            map[string]*activeRun{},
 		pipes:           map[string]string{},
 		locks:           map[string]*sync.Mutex{},
+		sessions:        map[string]*actions.Session{},
 		ctx:             ctx,
 		stop:            stop,
 	}
@@ -136,6 +138,40 @@ func New(o Options) *Engine {
 
 // Hub 返回事件分发器。
 func (e *Engine) Hub() *Hub { return e.hub }
+
+// session 返回执行的共享 SSH 会话，没有时新建（created 为 true）。
+func (e *Engine) session(execID string) (s *actions.Session, created bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if s = e.sessions[execID]; s == nil {
+		s, created = actions.NewSession(), true
+		e.sessions[execID] = s
+	}
+	return s, created
+}
+
+// sharedStepRan 本次执行中，第 i 步之前是否已经执行过使用共享会话的步骤。
+func (e *Engine) sharedStepRan(x *model.Execution, i int) bool {
+	latest := e.latestRuns(x.ID)
+	for j := 0; j < i; j++ {
+		st := &x.Snapshot.Steps[j]
+		if st.SharedSession && st.Action == model.ActionCustomRemote && latest[st.ID] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// dropSession 执行结束：关闭共享 SSH 会话，丢弃其中的目录和环境变量。
+func (e *Engine) dropSession(execID string) {
+	e.mu.Lock()
+	s := e.sessions[execID]
+	delete(e.sessions, execID)
+	e.mu.Unlock()
+	if s != nil {
+		s.Close()
+	}
+}
 
 func (e *Engine) currentSettings() model.Settings {
 	s := e.settings().WithDefaults()
@@ -554,6 +590,7 @@ func (e *Engine) Close(execID, operator string) error {
 	if err != nil {
 		return err
 	}
+	e.dropSession(execID)
 	e.publishExecState(execID)
 	return nil
 }
@@ -801,6 +838,13 @@ func (e *Engine) Shutdown(timeout time.Duration) {
 	case <-time.After(timeout):
 		log.Printf("等待执行退出超时")
 	}
+	e.mu.Lock()
+	sessions := e.sessions
+	e.sessions = map[string]*actions.Session{}
+	e.mu.Unlock()
+	for _, s := range sessions {
+		s.Close()
+	}
 }
 
 func (e *Engine) nextAttempt(execID, stepID string) int {
@@ -995,6 +1039,7 @@ func (e *Engine) finish(ctx context.Context, run *activeRun, x *model.Execution,
 		x.Status = model.StatusSucceeded
 		x.Closed = true
 		x.EndedAt = &now
+		defer e.dropSession(x.ID)
 	default:
 		x.Status = model.StatusPending
 		x.Note = note
@@ -1180,6 +1225,13 @@ func (e *Engine) runStep(ctx context.Context, run *activeRun, x *model.Execution
 				e.saveExec(x)
 			}
 		},
+	}
+	if s.SharedSession && act.ID == model.ActionCustomRemote {
+		var created bool
+		env.Shared, created = e.session(x.ID)
+		if created && e.sharedStepRan(x, i) {
+			env.Warn("之前的共享步骤留下的目录和环境变量已经丢失（xxdeploy 重启过），这一步从登录时的状态开始")
+		}
 	}
 	result := func() (res actions.Result) {
 		defer env.Close()

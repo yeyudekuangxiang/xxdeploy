@@ -147,6 +147,8 @@ export interface Step {
   /** 步骤产生的变量名（如 WorkProject），后续步骤可直接选择 */
   output?: string
   timeoutSec: number
+  /** 仅远程命令：使用本次发布共享的 SSH 会话（继承之前共享步骤的目录和 export 的环境变量） */
+  sharedSession?: boolean
   continueOnError: boolean
   confirm: boolean
   requires?: string[]

@@ -437,6 +437,8 @@ const builtinText = builtinVars.map((b) => `{{${b.name}}} ${b.desc}`).join('\n')
             <div class="flags">
               <el-tag v-if="row.confirm" size="small" type="warning" effect="plain">执行前确认</el-tag>
               <el-tag v-if="row.continueOnError" size="small" type="info" effect="plain">失败可继续</el-tag>
+              <el-tag v-if="row.sharedSession && row.action === 'custom.remote'" size="small" type="success" effect="plain"
+                title="使用本次发布共享的 SSH 会话，继承之前共享步骤的目录和环境变量">共享会话</el-tag>
               <el-tooltip v-if="row.requires?.length" :content="'依赖：' + row.requires.map(stepName).join('、')">
                 <el-tag size="small" type="danger" effect="plain">前置 {{ row.requires.length }}</el-tag>
               </el-tooltip>

@@ -93,7 +93,11 @@ var customRemote = &Action{
 		}
 	},
 	plan: func(p *Plan) {
-		p.Remote(remoteCustomCmd(p.V), "")
+		note := ""
+		if p.V.step != nil && p.V.step.SharedSession {
+			note = "共享 SSH 会话：继承之前共享步骤的目录和环境变量"
+		}
+		p.Remote(remoteCustomCmd(p.V), note)
 	},
 	run: runCustomRemote,
 }

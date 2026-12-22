@@ -270,6 +270,27 @@ grep -q '覆盖并列出变化' "$WORK/download.log" && grep -q '\[成功\]' "$W
 if grep -rq "$SECRET" "$WORK/data/logs" "$WORK/download.log" "$WORK/data/xxdeploy.db"*; then fail "出现明文敏感值"; fi
 pass "执行历史可查，下载日志 $(wc -l < "$WORK/download.log" | tr -d ' ') 行；日志、下载、数据库中都没有明文敏感值（验收 9、10）"
 
+echo "== 共享 SSH 会话：步骤之间继承目录和环境变量"
+SP=$(jq -n --arg sid "$SID" '{name:"e2e-shared",enabled:true,target:{serverId:$sid},variables:[],steps:[
+  {id:"sh1",name:"进入目录并设置变量",enabled:true,action:"custom.remote",sharedSession:true,params:{command:"mkdir -p /tmp/xx-shared/sub && cd /tmp/xx-shared && export GREETING=\"hello world\" STAGE=1 && exit 0",remoteTimeout:"true"}},
+  {id:"sh2",name:"继承并修改",enabled:true,action:"custom.remote",sharedSession:true,params:{command:"echo \"pwd=$(pwd)\" && echo \"g=$GREETING s=$STAGE\" && unset GREETING && export STAGE=2 && cd sub",remoteTimeout:"true"}},
+  {id:"sh3",name:"独立会话",enabled:true,action:"custom.remote",params:{command:"echo \"pwd=$(pwd) g=${GREETING-none} s=${STAGE-none}\"",remoteTimeout:"true"}},
+  {id:"sh4",name:"再次共享",enabled:true,action:"custom.remote",sharedSession:true,params:{command:"echo \"pwd=$(pwd) g=${GREETING-none} s=${STAGE-none}\"",remoteTimeout:"false"}}]}')
+SPID=$(api POST /api/pipelines "$SP" | jq -r .id)
+api POST "/api/pipelines/$SPID/dry-run" | jq -e '.items[0].commands[0].note | test("共享 SSH 会话")' >/dev/null || fail "试运行应注明共享 SSH 会话"
+SX=$(api POST /api/executions "{\"pipelineId\":\"$SPID\"}" | jq -r .id)
+for s in sh1 sh2 sh3 sh4; do next_step "$SX" "$s"; expect_status "$SX" "$s" succeeded; done
+expect_log "$SX" sh2 "pwd=/tmp/xx-shared"
+expect_log "$SX" sh2 "g=hello world s=1"
+expect_log "$SX" sh3 "pwd=/home/deploy g=none s=none"
+expect_log "$SX" sh4 "pwd=/tmp/xx-shared/sub g=none s=2"
+for s in sh2 sh4; do
+  expect_log "$SX" "$s" "使用本次发布的共享 SSH 连接"
+  if step_log "$SX" "$s" | grep -q "连接服务器"; then fail "共享步骤 $s 不应重新登录"; fi
+done
+expect_log "$SX" sh3 "连接服务器"
+pass "共享步骤复用一个 SSH 连接，继承 cd、export、unset；独立步骤单独登录、不受影响"
+
 echo "== sudo 需要密码：由 xxdeploy 自动输入"
 OPS_PW='Ops-Pa55 w0rd!'
 ops_server() { # ops_server sudo方式 [sudo密码]
@@ -282,7 +303,7 @@ OSID=$(api POST /api/servers "$(ops_server login)" | jq -r .id)
 R=$(sudo_test); [[ "$R" == ok* ]] || fail "测试连接时 sudo 密码验证未通过：$R"
 pass "测试连接：${R#ok }"
 OP=$(jq -n --arg sid "$OSID" '{name:"e2e-sudo",enabled:true,target:{serverId:$sid,serviceName:"myapp.service"},variables:[],steps:[
-  {id:"ops-sudo",name:"自定义命令里的 sudo",enabled:true,action:"custom.remote",params:{command:"sudo -n id -u && echo hello | sudo tee /tmp/ops-sudo >/dev/null && sudo cat /tmp/ops-sudo && X=$(sudo -n id -un) && echo \"sub=$X\" && { sudo -n cat; echo \"stdin-end\"; }",remoteTimeout:"true"}},
+  {id:"ops-sudo",name:"自定义命令里的 sudo",enabled:true,action:"custom.remote",sharedSession:true,params:{command:"sudo -n id -u && echo hello | sudo tee /tmp/ops-sudo >/dev/null && sudo cat /tmp/ops-sudo && X=$(sudo -n id -un) && echo \"sub=$X\" && { sudo -n cat; echo \"stdin-end\"; }",remoteTimeout:"true"}},
   {id:"ops-stop",name:"停止服务",enabled:true,action:"service.stop",params:{service:"{{Target.ServiceName}}",wait:"10"}}]}')
 OPID=$(api POST /api/pipelines "$OP" | jq -r .id)
 PF=$(api POST "/api/pipelines/$OPID/preflight")

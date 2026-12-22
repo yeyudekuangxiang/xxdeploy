@@ -473,6 +473,29 @@ func (c *Client) Lost() string {
 	return c.lost
 }
 
+// Ping 确认连接仍然可用（复用连接前调用）。
+func (c *Client) Ping(timeout time.Duration) error {
+	if l := c.Lost(); l != "" {
+		return errors.New(l)
+	}
+	select {
+	case <-c.closed:
+		return errors.New("SSH 连接已关闭")
+	default:
+	}
+	res := make(chan error, 1)
+	go func() {
+		_, _, err := c.c.SendRequest("keepalive@openssh.com", true, nil)
+		res <- err
+	}()
+	select {
+	case err := <-res:
+		return err
+	case <-time.After(timeout):
+		return errors.New("服务器没有响应")
+	}
+}
+
 // keepalive 每 15 秒探测一次，连续 3 次无响应则断开，避免网络中断后命令一直挂起。
 func (c *Client) keepalive() {
 	t := time.NewTicker(15 * time.Second)

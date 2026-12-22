@@ -50,17 +50,24 @@ type Env struct {
 	ExecID     string
 	ExecTime   time.Time
 	SetVersion func(string)
+	// Shared 本次执行的共享 SSH 会话；只给没有勾选「独立 SSH 会话」的远程命令步骤设置。
+	Shared *Session
 
-	client  *sshx.Client
-	caps    map[string]bool
-	root    bool
-	connErr error
+	client     *sshx.Client
+	sharedConn bool // client 来自 Shared，步骤结束时不关闭
+	caps       map[string]bool
+	root       bool
+	connErr    error
 }
 
-// Close 关闭本步骤建立的 SSH 连接。
+// Close 关闭本步骤建立的 SSH 连接（共享连接留给之后的步骤）。
 func (x *Env) Close() {
 	if x.client != nil {
-		x.client.Close()
+		if x.sharedConn {
+			x.Shared.release()
+		} else {
+			x.client.Close()
+		}
 		x.client = nil
 	}
 }
@@ -358,6 +365,27 @@ func (x *Env) Conn() (*sshx.Client, error) {
 		x.connErr = errors.New("流程未选择目标服务器")
 		return nil, x.connErr
 	}
+	if x.Shared != nil {
+		c, caps, root, err := x.Shared.acquire(x)
+		if err != nil {
+			x.connErr = err
+			return nil, err
+		}
+		x.client, x.caps, x.root, x.sharedConn = c, caps, root, true
+		return c, nil
+	}
+	c, err := x.dial()
+	if err != nil {
+		x.connErr = err
+		return nil, err
+	}
+	x.client, x.caps = c, map[string]bool{}
+	x.root = probe(x, c, x.caps)
+	return c, nil
+}
+
+// dial 建立一个新的 SSH 连接。
+func (x *Env) dial() (*sshx.Client, error) {
 	s := x.Target.Server
 	x.Info("连接服务器 %s，%s……", s.Label(), authLabel(s.AuthType))
 	start := time.Now()
@@ -372,30 +400,28 @@ func (x *Env) Conn() (*sshx.Client, error) {
 		Timeout:    x.Target.Timeout,
 	})
 	if err != nil {
-		x.connErr = err
 		return nil, err
 	}
-	x.client = c
 	fp, _, _ := c.HostKey()
 	x.Info("已连接，耗时 %dms（主机指纹 %s 已校验）", time.Since(start).Milliseconds(), fp)
-	x.probe()
 	return c, nil
 }
 
-// probe 一次性探测目标机上可用的命令。
-func (x *Env) probe() {
-	x.caps = map[string]bool{}
+// probe 一次性探测目标机上可用的命令，返回登录用户是否为 root。
+func probe(x *Env, c *sshx.Client, caps map[string]bool) bool {
 	var out bytes.Buffer
-	_, _ = x.client.Run(x.Ctx, `for c in timeout rsync sha256sum cmp tar systemctl journalctl curl; do command -v "$c" >/dev/null 2>&1 && echo "$c"; done; echo "uid=$(id -u)"`,
+	_, _ = c.Run(x.Ctx, `for c in timeout rsync sha256sum cmp tar systemctl journalctl curl; do command -v "$c" >/dev/null 2>&1 && echo "$c"; done; echo "uid=$(id -u)"`,
 		sshx.RunOptions{Stdout: &out})
+	root := false
 	for _, l := range strings.Split(out.String(), "\n") {
 		l = strings.TrimSpace(l)
 		if l == "uid=0" {
-			x.root = true
+			root = true
 		} else if l != "" {
-			x.caps[l] = true
+			caps[l] = true
 		}
 	}
+	return root
 }
 
 // Has 目标机是否有该命令（需先建立连接）。
@@ -423,7 +449,21 @@ func (x *Env) Remote(cmd Pair, o RunOpts) Proc {
 		return res
 	}
 	wire, stdin, note := cmd.Real, o.Stdin, o.Note
-	if pw := x.Target.SudoPassword(); pw != "" && !x.root && usesSudo(wire) {
+	var shared *sessionStep
+	if x.Shared != nil {
+		// 共享 SSH 会话：恢复上一个共享步骤留下的目录和环境变量，结束时记下新的状态（见 session.go）
+		shared = x.Shared.begin()
+		var carried string
+		wire, stdin, carried = shared.wrap(wire, stdin)
+		if carried != "" {
+			x.Info("继承共享会话：%s", carried)
+		}
+		if note != "" {
+			note += "；"
+		}
+		note += "共享 SSH 会话"
+	}
+	if pw := x.Target.SudoPassword(); pw != "" && !x.root && usesSudo(cmd.Real) {
 		// 服务器配置了 sudo 密码：sudo 需要密码时自动输入（见 sudopass.go）
 		wire, stdin = withSudoPassword(wire, pw, stdin)
 		res.SudoAuto = true
@@ -442,15 +482,25 @@ func (x *Env) Remote(cmd Pair, o RunOpts) Proc {
 	switch {
 	case !o.NoTimeout && x.caps["timeout"]:
 		wire = fmt.Sprintf("timeout -k 10 %d sh -c %s", x.TimeoutLeft(), render.Quote(wire))
-	case res.SudoAuto:
-		wire = "sh -c " + render.Quote(wire) // 自动输入密码的函数是 POSIX sh 语法，不交给登录 shell（可能是 fish 等）
+	case res.SudoAuto || shared != nil:
+		wire = "sh -c " + render.Quote(wire) // 加上的代码是 POSIX sh 语法，不交给登录 shell（可能是 fish 等）
 	}
 	var mu sync.Mutex
 	stdout, stderr := x.sinks(o, &res, &mu)
+	if shared != nil {
+		stdout.fn = shared.filter(stdout.fn)
+	}
 	code, err := c.Run(x.Ctx, wire, sshx.RunOptions{Stdin: stdin, Stdout: stdout, Stderr: stderr})
 	stdout.Flush()
 	stderr.Flush()
 	res.Code, res.Err = code, err
+	if shared != nil {
+		if info, warn := shared.finish(); warn != "" {
+			x.Warn("%s", warn)
+		} else if info != "" {
+			x.Info("%s", info)
+		}
+	}
 	if err == nil && code == 124 && !o.NoTimeout && x.caps["timeout"] {
 		res.Err = errors.New("远程命令超时，已被 timeout 终止")
 	}

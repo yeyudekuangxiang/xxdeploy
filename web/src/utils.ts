@@ -215,6 +215,8 @@ export function stepFromAction(def: ActionDef, ctx?: StepContext): Step {
     requires: [],
     successCodes: [],
     versionPattern: '',
+    // 新建的远程命令默认使用本次发布共享的 SSH 会话
+    sharedSession: def.id === 'custom.remote',
   }
   if (ctx) {
     // 需要某类变量的参数：自动选择前面最近一个步骤产生的同类变量
@@ -254,7 +256,7 @@ export function normalizePipeline(p: Pipeline): Pipeline {
     Object.assign({ name: '', description: '', secret: false, source: 'plain' as const, value: '' }, v),
   )
   out.steps = (p.steps || []).map((s) =>
-    Object.assign({ description: '', timeoutSec: 0, continueOnError: false, confirm: false, versionPattern: '' }, s, {
+    Object.assign({ description: '', timeoutSec: 0, continueOnError: false, confirm: false, versionPattern: '', sharedSession: false }, s, {
       params: { ...(s.params || {}) },
       successCodes: s.successCodes || [],
       requires: s.requires || [],

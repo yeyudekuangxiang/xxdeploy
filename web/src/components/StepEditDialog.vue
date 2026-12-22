@@ -378,6 +378,14 @@ function save() {
         </el-form-item>
 
         <el-divider content-position="left">执行控制</el-divider>
+        <el-form-item v-if="form.action === 'custom.remote'" label="SSH 会话">
+          <el-checkbox :model-value="!form.sharedSession" @update:model-value="(v: boolean | string | number) => (form!.sharedSession = !v)">独立 SSH 会话</el-checkbox>
+          <div class="form-hint" style="width: 100%">
+            {{ form.sharedSession
+              ? '不勾选（当前）：使用本次发布共享的 SSH 连接，继承之前共享步骤结束时的当前目录和 export 的环境变量，像在同一个终端窗口里接着执行。没有 export 的变量、函数不会传下去。'
+              : '勾选（当前）：单独登录，从登录时的目录和环境变量开始，不受其他步骤影响。' }}
+          </div>
+        </el-form-item>
         <el-form-item label="超时（秒）">
           <el-input-number v-model="form.timeoutSec" :min="0" :max="604800" controls-position="right" />
           <span class="form-hint inline">0 表示使用设置中的默认超时；超时后终止该步骤</span>

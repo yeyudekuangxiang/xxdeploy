@@ -263,6 +263,9 @@ type Step struct {
 	ContinueOnError bool     `json:"continueOnError"`
 	Confirm         bool     `json:"confirm"`
 	Requires        []string `json:"requires,omitempty"`
+	// SharedSession 仅远程命令使用：使用本次执行共享的 SSH 会话，继承之前共享步骤留下的当前目录和 export 的环境变量。
+	// false（1.0.1 及以前创建的步骤）表示独立 SSH 会话。
+	SharedSession bool `json:"sharedSession,omitempty"`
 	// 仅自定义命令使用：成功退出码、版本提取正则。
 	SuccessCodes   []int  `json:"successCodes,omitempty"`
 	VersionPattern string `json:"versionPattern,omitempty"`

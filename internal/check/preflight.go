@@ -481,7 +481,7 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 	var sb strings.Builder
 	sb.WriteString(`existing() { d=$1; while [ ! -e "$d" ] && [ "$d" != "/" ]; do d=$(dirname "$d"); done; echo "$d"; }; `)
 	sb.WriteString(`echo "__OS__ $(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME") $(uname -m)"; echo "__UID__ $(id -u)"; echo "__USER__ $(id -un)"; echo "__GROUPS__ $(id -nG)"; `)
-	sb.WriteString(`for c in rsync timeout tar sha256sum systemctl journalctl cmp curl dotnet cp sudo; do p=$(command -v "$c" 2>/dev/null) && echo "__CMD__ $c $p"; done; `)
+	sb.WriteString(`for c in rsync timeout tar sha256sum systemctl journalctl cmp curl dotnet cp sudo awk od; do p=$(command -v "$c" 2>/dev/null) && echo "__CMD__ $c $p"; done; `)
 	// 自定义远程命令用到的命令（另外查找全小写的写法，用于提示大小写写错）；sudo 执行的命令可能只在 sbin 目录里
 	var userCmds []string
 	seenCmd := map[string]bool{}
@@ -586,10 +586,23 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 			workDirOK[n] = f[1] == "yes"
 		}
 	}
+	usesShared, sharedPath := false, false // sharedPath：之前的共享步骤修改过 PATH 或读取过其他脚本
+	for _, sv := range steps {
+		if sv.step.SharedSession && sv.act.ID == model.ActionCustomRemote {
+			usesShared = true
+		}
+	}
+	if usesShared && (has["awk"] == "" || has["od"] == "") {
+		add("共享 SSH 会话", "warn", "目标机没有 awk 或 od：共享 SSH 会话的步骤照常执行，但无法把目录和环境变量传给下一步")
+	}
 	for i, sv := range steps {
 		sc, ok := scans[sv.step]
 		if !ok {
 			continue
+		}
+		if sv.step.SharedSession {
+			sc.ChangesPath = sc.ChangesPath || sharedPath
+			sharedPath = sc.ChangesPath
 		}
 		status := "ok"
 		var problems, found []string
@@ -614,7 +627,7 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 		if len(missing) > 0 {
 			msg := "目标机上找不到命令 " + strings.Join(missing, "、") + "，执行时会报 command not found"
 			if sc.ChangesPath {
-				msg = "目标机上找不到命令 " + strings.Join(missing, "、") + "（命令中修改了 PATH 或读取了其他脚本，执行时也许能找到）"
+				msg = "目标机上找不到命令 " + strings.Join(missing, "、") + "（这一步或之前的共享步骤修改了 PATH、读取了其他脚本，执行时也许能找到）"
 				if status == "ok" {
 					status = "warn"
 				}
