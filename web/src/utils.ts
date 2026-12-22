@@ -1,4 +1,4 @@
-import type { ActionDef, ActionTool, AuthType, LogKind, OutputKind, Pipeline, RepoAuth, Repository, RunStatus, Server, Step, Variable } from './types'
+import type { ActionDef, ActionTool, AuthType, LogKind, OutputKind, Pipeline, RepoAuth, Repository, RunStatus, Server, Step, SudoMode, Variable } from './types'
 
 type TagType = 'primary' | 'success' | 'warning' | 'danger' | 'info'
 
@@ -15,6 +15,15 @@ export const authMeta: Record<AuthType, { label: string; desc: string }> = {
   password: { label: '账号密码', desc: '用登录用户的密码登录（密码加密保存在本机）' },
   key: { label: '私钥', desc: '用私钥文件或粘贴的私钥内容登录' },
   agent: { label: '本机 SSH 密钥', desc: '使用 ssh-agent 或 ~/.ssh 下的默认密钥' },
+}
+
+const sudoAutoDesc =
+  'sudo 需要密码时由 xxdeploy 自动输入，密码不会出现在命令行和日志里；密码错误时立即失败，不会反复尝试。只对步骤命令里直接写的 sudo 有效，脚本、sh -c 里调用的 sudo 不行。'
+
+export const sudoMeta: Record<SudoMode, { label: string; short: string; desc: string }> = {
+  '': { label: '免密', short: '免密', desc: '服务器上已为登录用户配置免密 sudo（sudoers 中的 NOPASSWD）。没有配置时，需要 sudo 的步骤会失败。' },
+  login: { label: '使用登录密码', short: '登录密码', desc: sudoAutoDesc },
+  custom: { label: '单独的 sudo 密码', short: '单独密码', desc: sudoAutoDesc + '服务器要求输入 root 密码（rootpw）时也选这个。' },
 }
 
 export const logKindLabel: Record<LogKind, string> = {

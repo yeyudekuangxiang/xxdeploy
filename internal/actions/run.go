@@ -196,6 +196,8 @@ type Proc struct {
 	Err    error // 无法启动、连接中断、超时或取消
 	Out    []string
 	ErrOut []string
+	// SudoAuto 远程命令中的 sudo 由 xxdeploy 自动输入密码（服务器配置了 sudo 密码）。
+	SudoAuto bool
 }
 
 // OK 退出码为 0。
@@ -420,20 +422,32 @@ func (x *Env) Remote(cmd Pair, o RunOpts) Proc {
 		res.Code, res.Err = -1, err
 		return res
 	}
+	wire, stdin, note := cmd.Real, o.Stdin, o.Note
+	if pw := x.Target.SudoPassword(); pw != "" && !x.root && usesSudo(wire) {
+		// 服务器配置了 sudo 密码：sudo 需要密码时自动输入（见 sudopass.go）
+		wire, stdin = withSudoPassword(wire, pw, stdin)
+		res.SudoAuto = true
+		if note != "" {
+			note += "；"
+		}
+		note += "sudo 需要密码时自动输入"
+	}
 	if !o.Silent {
 		line := "[" + x.Target.Server.Name + "] $ " + cmd.Masked
-		if o.Note != "" {
-			line += "    # " + o.Note
+		if note != "" {
+			line += "    # " + note
 		}
 		x.Sys("%s", line)
 	}
-	wire := cmd.Real
-	if !o.NoTimeout && x.caps["timeout"] {
+	switch {
+	case !o.NoTimeout && x.caps["timeout"]:
 		wire = fmt.Sprintf("timeout -k 10 %d sh -c %s", x.TimeoutLeft(), render.Quote(wire))
+	case res.SudoAuto:
+		wire = "sh -c " + render.Quote(wire) // 自动输入密码的函数是 POSIX sh 语法，不交给登录 shell（可能是 fish 等）
 	}
 	var mu sync.Mutex
 	stdout, stderr := x.sinks(o, &res, &mu)
-	code, err := c.Run(x.Ctx, wire, sshx.RunOptions{Stdin: o.Stdin, Stdout: stdout, Stderr: stderr})
+	code, err := c.Run(x.Ctx, wire, sshx.RunOptions{Stdin: stdin, Stdout: stdout, Stderr: stderr})
 	stdout.Flush()
 	stderr.Flush()
 	res.Code, res.Err = code, err
@@ -490,10 +504,18 @@ func remoteHint(p Proc) string {
 		return false
 	}
 	switch {
-	case has("a password is required", "a terminal is required", "no tty present", "authentication failed: interaction required"):
-		return "sudo 需要输入密码。请在目标机 sudoers 中为登录用户免密授权该命令（可在流程编辑页点击「预检」查看建议的 sudoers 配置）"
-	case has("is not allowed to execute", "is not in the sudoers file", "may not run sudo"):
+	case has("is not in the sudoers file", "may not run sudo"):
+		return "登录用户没有 sudo 权限，需要管理员在目标机 sudoers 中授权（可点击「预检」查看建议配置）"
+	case has("is not allowed to execute"):
 		return "sudoers 中没有授权该命令（命令和参数必须与授权完全一致，可点击「预检」查看建议配置）"
+	case has("incorrect password attempt", "Authentication failed, try again", sudoAutoFailed):
+		return "sudo 密码不正确：请在「服务器」页面修改 sudo 密码（每个步骤只尝试一次，避免账号被锁定）"
+	case p.SudoAuto && has("a password is required", "a terminal is required", "no tty present", "interaction required"):
+		return "已自动输入 sudo 密码，但 sudo 仍要求输入：只有步骤命令里直接写的 sudo 能自动输入密码（脚本、sh -c、xargs 中调用的不行），" +
+			"或者服务器设置了每次 sudo 都要输入密码（timestamp_timeout=0）"
+	case has("a password is required", "a terminal is required", "no tty present", "interaction required"):
+		return "sudo 需要输入密码。请在「服务器」页面设置 sudo 密码，由 xxdeploy 自动输入；" +
+			"或在目标机 sudoers 中为登录用户免密授权该命令（可在流程编辑页点击「预检」查看建议的 sudoers 配置）"
 	case has("No space left on device"):
 		return "目标机磁盘空间不足"
 	case has("Permission denied"):

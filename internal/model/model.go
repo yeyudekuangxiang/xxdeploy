@@ -60,6 +60,13 @@ const (
 	AuthAgent    = "agent"    // 本机 ssh-agent 或 ~/.ssh 默认密钥
 )
 
+// sudo 方式：服务器上的 sudo 需要密码时，是否由 xxdeploy 自动输入。
+const (
+	SudoNoPassword = ""       // 只用免密 sudo（sudo -n），需要服务器上配置 sudoers 的 NOPASSWD
+	SudoLogin      = "login"  // 自动输入登录密码（仅账号密码登录）
+	SudoCustom     = "custom" // 自动输入单独保存的 sudo 密码
+)
+
 // Server 目标服务器（在“服务器”页面统一管理，流程中只引用 ID）。
 type Server struct {
 	ID          string `json:"id"`
@@ -70,6 +77,8 @@ type Server struct {
 	AuthType    string `json:"authType"`
 	KeyPath     string `json:"keyPath"`
 	Description string `json:"description"`
+	// SudoMode sudo 需要密码时的处理方式（SudoNoPassword / SudoLogin / SudoCustom）。
+	SudoMode string `json:"sudoMode"`
 	// HostKey 已信任的主机公钥（authorized_keys 格式）；为空时按系统 known_hosts 校验。
 	HostKey            string    `json:"hostKey"`
 	HostKeyFingerprint string    `json:"hostKeyFingerprint"`
@@ -77,9 +86,26 @@ type Server struct {
 	UpdatedAt          time.Time `json:"updatedAt"`
 
 	// 只读：是否已保存对应的敏感信息（内容本身从不返回）。
-	HasPassword   bool `json:"hasPassword"`
-	HasKeyContent bool `json:"hasKeyContent"`
-	HasPassphrase bool `json:"hasPassphrase"`
+	HasPassword     bool `json:"hasPassword"`
+	HasKeyContent   bool `json:"hasKeyContent"`
+	HasPassphrase   bool `json:"hasPassphrase"`
+	HasSudoPassword bool `json:"hasSudoPassword"`
+}
+
+// SudoPassword sudo 需要密码时自动输入的密码；为空表示只用免密 sudo。
+func (s *Server) SudoPassword(sec ServerSecrets) string {
+	if s == nil {
+		return ""
+	}
+	switch s.SudoMode {
+	case SudoLogin:
+		if s.AuthType == AuthPassword {
+			return sec.Password
+		}
+	case SudoCustom:
+		return sec.SudoPassword
+	}
+	return ""
 }
 
 // Address 返回 user@host:port 形式的地址。
@@ -110,9 +136,10 @@ func (s *Server) Label() string {
 
 // ServerSecrets 服务器的敏感信息，加密保存在本地。
 type ServerSecrets struct {
-	Password   string `json:"password,omitempty"`
-	KeyContent string `json:"keyContent,omitempty"`
-	Passphrase string `json:"passphrase,omitempty"`
+	Password     string `json:"password,omitempty"`
+	KeyContent   string `json:"keyContent,omitempty"`
+	Passphrase   string `json:"passphrase,omitempty"`
+	SudoPassword string `json:"sudoPassword,omitempty"` // SudoCustom 时使用
 }
 
 // 代码仓库类型。

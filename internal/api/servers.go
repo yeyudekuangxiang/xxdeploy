@@ -35,6 +35,9 @@ type serverInput struct {
 	KeyContent  string `json:"keyContent"`
 	Passphrase  string `json:"passphrase"`
 	HostKey     string `json:"hostKey"` // 测试连接后确认信任的主机公钥
+	SudoMode    string `json:"sudoMode"`
+	// SudoPassword 单独的 sudo 密码（SudoMode 为 custom 时），为空表示不修改。
+	SudoPassword string `json:"sudoPassword"`
 }
 
 type serverView struct {
@@ -186,7 +189,40 @@ func (s *Server) buildServer(in *serverInput, existing *model.Server) (*model.Se
 		}
 		srv.HostKey, srv.HostKeyFingerprint = hk, fp
 	}
+	if err := applySudo(in, srv, sec); err != nil {
+		return nil, nil, err
+	}
 	return srv, sec, nil
+}
+
+// applySudo 设置 sudo 需要密码时的处理方式。密码经标准输入交给服务器上的 sudo，不能含换行。
+func applySudo(in *serverInput, srv *model.Server, sec *model.ServerSecrets) error {
+	switch in.SudoMode {
+	case model.SudoNoPassword:
+		sec.SudoPassword = ""
+	case model.SudoLogin:
+		if srv.AuthType != model.AuthPassword {
+			return errors.New("「使用登录密码」只能用于账号密码登录的服务器，请改选「单独的 sudo 密码」")
+		}
+		if strings.ContainsAny(sec.Password, "\r\n") {
+			return errors.New("登录密码含有换行，不能用于 sudo")
+		}
+		sec.SudoPassword = ""
+	case model.SudoCustom:
+		if in.SudoPassword != "" {
+			sec.SudoPassword = in.SudoPassword
+		}
+		switch {
+		case sec.SudoPassword == "":
+			return errors.New("请填写 sudo 密码")
+		case strings.ContainsAny(sec.SudoPassword, "\r\n"):
+			return errors.New("sudo 密码不能含有换行")
+		}
+	default:
+		return fmt.Errorf("不支持的 sudo 方式 %q", in.SudoMode)
+	}
+	srv.SudoMode = in.SudoMode
+	return nil
 }
 
 // checkPrivateKey 保存前确认私钥能解析（含私钥密码）。
@@ -321,7 +357,7 @@ func (s *Server) handleTestServer(w http.ResponseWriter, r *http.Request) {
 		if existing != nil && in.Host == "" {
 			// 只传了 ID：按已保存的配置测试
 			in = serverInput{ID: existing.ID, Name: existing.Name, Host: existing.Host, Port: existing.Port, User: existing.User,
-				AuthType: existing.AuthType, KeyPath: existing.KeyPath}
+				AuthType: existing.AuthType, KeyPath: existing.KeyPath, SudoMode: existing.SudoMode}
 			if existing.HasKeyContent {
 				in.KeySource = "content"
 			}

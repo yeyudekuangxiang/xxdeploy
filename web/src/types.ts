@@ -3,6 +3,8 @@
 export type RunStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'skipped'
 export type VarSource = 'plain' | 'env' | 'credential'
 export type AuthType = 'password' | 'key' | 'agent'
+/** sudo 需要密码时：'' 只用免密 sudo；login 自动输入登录密码；custom 自动输入单独的 sudo 密码 */
+export type SudoMode = '' | 'login' | 'custom'
 export type Kind = 'local' | 'remote'
 export type LogKind = 'out' | 'err' | 'sys' | 'info' | 'ok' | 'warn' | 'fail'
 
@@ -20,6 +22,8 @@ export interface Server {
   hasPassword: boolean
   hasKeyContent: boolean
   hasPassphrase: boolean
+  sudoMode?: SudoMode
+  hasSudoPassword?: boolean
   createdAt?: string
   updatedAt?: string
   usedBy?: string[]
@@ -39,6 +43,9 @@ export interface ServerInput {
   keyContent: string
   passphrase: string
   hostKey?: string
+  sudoMode: SudoMode
+  /** 单独的 sudo 密码，留空表示不修改 */
+  sudoPassword: string
 }
 
 export interface HostKeyInfo {

@@ -857,7 +857,7 @@ func (e *Engine) target(snap *model.Pipeline, settings model.Settings) (*actions
 		return nil, err
 	}
 	srv := *snap.Server
-	srv.AuthType, srv.KeyPath = live.AuthType, live.KeyPath
+	srv.AuthType, srv.KeyPath, srv.SudoMode = live.AuthType, live.KeyPath, live.SudoMode
 	return &actions.Target{
 		Server:     &srv,
 		Secrets:    sec,
@@ -1088,7 +1088,7 @@ func (e *Engine) runStep(ctx context.Context, run *activeRun, x *model.Execution
 	}
 	secrets := res.Secrets()
 	if target != nil {
-		secrets = append(secrets, target.Secrets.Password, target.Secrets.Passphrase)
+		secrets = append(secrets, target.Secrets.Password, target.Secrets.Passphrase, target.Secrets.SudoPassword)
 	}
 	repo, repoErr := e.repoTarget(x.Snapshot, act, s)
 	if repo != nil {

@@ -64,17 +64,20 @@ var customRemote = &Action{
 	},
 	Params: []Param{
 		{Key: "command", Label: "远程命令", Type: TTextarea, Required: true, Shell: true, Placeholder: "如 df -h /var/www",
-			Help: "变量会自动转义；需要原样插入时写 {{Name|raw}}。sudo 请写成 sudo -n，避免等待密码挂起；「预检」会检查命令是否存在、sudo 是否已免密授权"},
+			Help: "变量会自动转义；需要原样插入时写 {{Name|raw}}。sudo 写成 sudo -n，需要密码时立即失败而不是等待；服务器设置了 sudo 密码时由 xxdeploy 自动输入。「预检」会检查命令是否存在、sudo 能否执行"},
 		{Key: "workDir", Label: "远程工作目录", Type: TPath, Remote: true, Placeholder: "可选，执行前 cd 到该目录"},
 		{Key: "remoteTimeout", Label: "远程 timeout 保护", Type: TBool, Default: "true", Advanced: true, Help: "目标机没有 timeout 命令时请关闭"},
 	},
 	Timeout: 0,
 	check: func(c *Check) {
 		cmd := c.V.Get("command")
-		for _, m := range sudoRe.FindAllString(cmd, -1) {
-			if !sudoHasN(m) {
-				c.Warn("params.command", "使用了 sudo 但没有加 -n，需要密码时会失败而不是等待（建议写成 sudo -n）")
-				break
+		// 服务器设置了 sudo 密码时，xxdeploy 会给 sudo 加上 -n（见 sudopass.go），不需要提示
+		if srv := c.Res.Server(); srv == nil || srv.SudoMode == model.SudoNoPassword {
+			for _, m := range sudoRe.FindAllString(cmd, -1) {
+				if !sudoHasN(m) {
+					c.Warn("params.command", "使用了 sudo 但没有加 -n，需要密码时会失败而不是等待（建议写成 sudo -n）")
+					break
+				}
 			}
 		}
 		for _, t := range dangerousRm(cmd) {

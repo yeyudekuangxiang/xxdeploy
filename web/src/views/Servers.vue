@@ -3,8 +3,8 @@ import { onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, Delete, Edit, Lock, Plus } from '@element-plus/icons-vue'
 import { api, errMsg } from '../api'
-import type { Server } from '../types'
-import { authMeta, serverAddress } from '../utils'
+import type { Server, SudoMode } from '../types'
+import { authMeta, serverAddress, sudoMeta } from '../utils'
 import ServerDialog from '../components/ServerDialog.vue'
 
 const list = ref<Server[]>([])
@@ -71,6 +71,7 @@ async function remove(s: Server) {
             <el-tag size="small" effect="plain">{{ authMeta[row.authType as Server['authType']]?.label || row.authType }}</el-tag>
             <div v-if="row.authType === 'key' && row.keyPath" class="muted ellipsis mono" :title="row.keyPath">{{ row.keyPath }}</div>
             <div v-else-if="row.authType === 'key' && row.hasKeyContent" class="muted">已保存私钥内容</div>
+            <div v-if="row.sudoMode" class="muted" title="sudo 需要密码时由 xxdeploy 自动输入">sudo：{{ sudoMeta[row.sudoMode as SudoMode].short }}</div>
           </template>
         </el-table-column>
         <el-table-column label="主机指纹" min-width="180">

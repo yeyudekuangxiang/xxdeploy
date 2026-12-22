@@ -270,5 +270,48 @@ grep -q '覆盖并列出变化' "$WORK/download.log" && grep -q '\[成功\]' "$W
 if grep -rq "$SECRET" "$WORK/data/logs" "$WORK/download.log" "$WORK/data/xxdeploy.db"*; then fail "出现明文敏感值"; fi
 pass "执行历史可查，下载日志 $(wc -l < "$WORK/download.log" | tr -d ' ') 行；日志、下载、数据库中都没有明文敏感值（验收 9、10）"
 
+echo "== sudo 需要密码：由 xxdeploy 自动输入"
+OPS_PW='Ops-Pa55 w0rd!'
+ops_server() { # ops_server sudo方式 [sudo密码]
+  jq -n --argjson port "$SSH_PORT" --arg pw "$OPS_PW" --arg hk "$HOSTKEY" --arg mode "$1" --arg sp "${2:-}" \
+    '{name:"e2e-ops",host:"127.0.0.1",port:$port,user:"ops",authType:"password",password:$pw,hostKey:$hk,sudoMode:$mode,sudoPassword:$sp}'
+}
+sudo_test() { api POST "/api/servers/$OSID/test" '{}' | jq -r '.results[] | select(.name == "sudo 密码") | "\(.status) \(.detail)"'; }
+OSID=$(api POST /api/servers "$(ops_server login)" | jq -r .id)
+[ -n "$OSID" ] && [ "$OSID" != null ] || fail "添加 ops 服务器失败"
+R=$(sudo_test); [[ "$R" == ok* ]] || fail "测试连接时 sudo 密码验证未通过：$R"
+pass "测试连接：${R#ok }"
+OP=$(jq -n --arg sid "$OSID" '{name:"e2e-sudo",enabled:true,target:{serverId:$sid,serviceName:"myapp.service"},variables:[],steps:[
+  {id:"ops-sudo",name:"自定义命令里的 sudo",enabled:true,action:"custom.remote",params:{command:"sudo -n id -u && echo hello | sudo tee /tmp/ops-sudo >/dev/null && sudo cat /tmp/ops-sudo && X=$(sudo -n id -un) && echo \"sub=$X\" && { sudo -n cat; echo \"stdin-end\"; }",remoteTimeout:"true"}},
+  {id:"ops-stop",name:"停止服务",enabled:true,action:"service.stop",params:{service:"{{Target.ServiceName}}",wait:"10"}}]}')
+OPID=$(api POST /api/pipelines "$OP" | jq -r .id)
+PF=$(api POST "/api/pipelines/$OPID/preflight")
+for name in "sudo 密码" "sudo 授权：自定义命令里的 sudo" "sudo 授权：停止服务"; do
+  st=$(jq -r --arg n "$name" '[.results[] | select(.name == $n)][0].status' <<<"$PF")
+  [ "$st" = ok ] || { jq -r '.results[] | "[\(.status)] \(.name)：\(.detail)"' <<<"$PF" >&2; fail "预检 ${name} = ${st}"; }
+done
+pass "预检：sudo 密码正确，自定义命令与预置步骤中的 sudo 都允许执行"
+OX=$(api POST /api/executions "{\"pipelineId\":\"$OPID\"}" | jq -r .id)
+next_step "$OX" ops-sudo
+expect_status "$OX" ops-sudo succeeded
+for s in "sudo 需要密码时自动输入" "hello" "sub=root" "stdin-end"; do expect_log "$OX" ops-sudo "$s"; done
+step_log "$OX" ops-sudo | grep -q '^\[out\] 0$' || fail "sudo id -u 应输出 0"
+next_step "$OX" ops-stop
+expect_status "$OX" ops-stop succeeded
+if grep -rqF "$OPS_PW" "$WORK/data/logs" "$WORK/data/xxdeploy.db"*; then fail "日志或数据库中出现了 sudo 密码明文"; fi
+pass "执行：自定义命令（管道、命令替换、读标准输入）与停止服务中的 sudo 都自动输入了登录密码，日志和数据库中没有明文"
+api PUT "/api/servers/$OSID" "$(ops_server custom 'Wrong-Pa55')" >/dev/null
+R=$(sudo_test); [[ "$R" == fail*不正确* ]] || fail "错误的 sudo 密码应提示不正确：$R"
+OP=$(api GET "/api/pipelines/$OPID" | jq '.steps[0].params.command = "sudo -n true; sudo -n true; sudo -n id -u"')
+api PUT "/api/pipelines/$OPID" "$OP" >/dev/null
+OX2=$(api POST /api/executions "{\"pipelineId\":\"$OPID\"}" | jq -r .id)
+next_step "$OX2" ops-sudo
+expect_status "$OX2" ops-sudo failed
+[[ "$(step_field "$OX2" ops-sudo error)" == *"sudo 密码不正确"* ]] || fail "失败原因应为 sudo 密码不正确：$(step_field "$OX2" ops-sudo error)"
+n=$(step_log "$OX2" ops-sudo | grep -c "incorrect password attempt" || true)
+[ "$n" = 1 ] || fail "密码错误时应只尝试一次，实际 ${n} 次"
+api POST "/api/executions/$OX2/close" >/dev/null
+pass "密码错误：测试连接提示不正确；执行时命令中有 3 处 sudo，只尝试 1 次后失败，并提示修改 sudo 密码"
+
 echo
 echo "端到端测试全部通过"

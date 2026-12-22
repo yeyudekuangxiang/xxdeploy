@@ -141,6 +141,68 @@ func TestSecurityGuards(t *testing.T) {
 	}
 }
 
+func TestServerSudoPassword(t *testing.T) {
+	f := newAPI(t)
+	base := map[string]any{"name": "nas", "host": "10.0.0.20", "port": 30, "user": "jzl", "authType": "password", "password": "Login-Pa55"}
+	with := func(kv ...any) map[string]any {
+		m := map[string]any{}
+		for k, v := range base {
+			m[k] = v
+		}
+		for i := 0; i+1 < len(kv); i += 2 {
+			m[kv[i].(string)] = kv[i+1]
+		}
+		return m
+	}
+	// 使用登录密码
+	rec := f.do("POST", "/api/servers", with("sudoMode", "login"), nil)
+	srv := decode[model.Server](t, rec)
+	if rec.Code != 201 || srv.SudoMode != model.SudoLogin || srv.HasSudoPassword {
+		t.Fatalf("login mode: %d %s", rec.Code, rec.Body.String())
+	}
+	if sec, _ := f.st.GetServerSecrets(srv.ID); srv.SudoPassword(sec) != "Login-Pa55" {
+		t.Fatal("sudo password should be the login password")
+	}
+	// 「使用登录密码」不能用于私钥 / 本机密钥登录
+	if rec := f.do("PUT", "/api/servers/"+srv.ID, with("authType", "agent", "sudoMode", "login"), nil); rec.Code != 422 || !strings.Contains(rec.Body.String(), "只能用于账号密码登录") {
+		t.Fatalf("login mode with agent: %d %s", rec.Code, rec.Body.String())
+	}
+	// 单独的 sudo 密码：必填，不返回，加密保存；留空表示不修改
+	if rec := f.do("PUT", "/api/servers/"+srv.ID, with("sudoMode", "custom"), nil); rec.Code != 422 || !strings.Contains(rec.Body.String(), "请填写 sudo 密码") {
+		t.Fatalf("custom without password: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do("PUT", "/api/servers/"+srv.ID, with("sudoMode", "custom", "sudoPassword", "a\nb"), nil); rec.Code != 422 {
+		t.Fatalf("newline in sudo password: %d", rec.Code)
+	}
+	rec = f.do("PUT", "/api/servers/"+srv.ID, with("authType", "agent", "sudoMode", "custom", "sudoPassword", "Sudo-Pa55 w0rd"), nil)
+	if upd := decode[model.Server](t, rec); rec.Code != 200 || upd.SudoMode != model.SudoCustom || !upd.HasSudoPassword || strings.Contains(rec.Body.String(), "Sudo-Pa55") {
+		t.Fatalf("custom: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = f.do("PUT", "/api/servers/"+srv.ID, with("authType", "agent", "sudoMode", "custom"), nil)
+	if upd := decode[model.Server](t, rec); rec.Code != 200 || !upd.HasSudoPassword {
+		t.Fatalf("keep sudo password: %d %s", rec.Code, rec.Body.String())
+	}
+	if sec, _ := f.st.GetServerSecrets(srv.ID); sec.SudoPassword != "Sudo-Pa55 w0rd" || sec.Password != "" {
+		t.Fatalf("secrets %+v", sec)
+	}
+	raw, _ := os.ReadFile(filepath.Join(f.dir, "t.db"))
+	wal, _ := os.ReadFile(filepath.Join(f.dir, "t.db-wal"))
+	if bytes.Contains(raw, []byte("Sudo-Pa55")) || bytes.Contains(wal, []byte("Sudo-Pa55")) {
+		t.Fatal("sudo password stored in plain text")
+	}
+	if got := decode[model.Server](t, f.do("GET", "/api/servers/"+srv.ID, nil, nil)); !got.HasSudoPassword || got.SudoMode != model.SudoCustom {
+		t.Fatalf("get %+v", got)
+	}
+	// 改回免密：清除 sudo 密码
+	rec = f.do("PUT", "/api/servers/"+srv.ID, with("authType", "agent", "sudoMode", ""), nil)
+	if upd := decode[model.Server](t, rec); rec.Code != 200 || upd.HasSudoPassword || upd.SudoMode != "" {
+		t.Fatalf("back to passwordless: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do("PUT", "/api/servers/"+srv.ID, with("sudoMode", "always"), nil); rec.Code != 422 {
+		t.Fatalf("unknown sudo mode: %d", rec.Code)
+	}
+}
+
 func TestServersCRUD(t *testing.T) {
 	f := newAPI(t)
 	rec := f.do("POST", "/api/servers", map[string]any{"name": "app01", "host": "10.0.0.10", "port": 22, "user": "deploy", "authType": "password"}, nil)

@@ -336,6 +336,7 @@ func (s *Store) SaveServer(srv *model.Server, sec *model.ServerSecrets) error {
 	srv.HasPassword = sec.Password != ""
 	srv.HasKeyContent = sec.KeyContent != ""
 	srv.HasPassphrase = sec.Passphrase != ""
+	srv.HasSudoPassword = sec.SudoPassword != ""
 	var enc string
 	if *sec != (model.ServerSecrets{}) {
 		if s.box == nil {

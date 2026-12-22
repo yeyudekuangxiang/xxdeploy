@@ -1,6 +1,7 @@
 package check
 
 import (
+	"fmt"
 	"path"
 	"regexp"
 	"strings"
@@ -13,6 +14,71 @@ import (
 // 实际执行 sudo -n 却会因为需要密码而失败。所以预检执行 sudo -n -l -l <命令>：
 //   - sudo 1.9.15 起会列出匹配到的规则，Options 含 !authenticate 即免密；
 //   - 更早的版本只输出命令的完整路径，再对照 sudo -n -l -l 列出的全部规则判断（后面的规则优先，与 sudo 相同）。
+
+// sudoPasswordScript 用标准输入第一行的密码验证 sudo（与执行时相同：sudo -S -v），输出
+// __SPB__、sudo 的提示与错误、__SPX__ <退出码>，以及 __SPT__ ok|no（之后的 sudo -n 能否用上这次验证）。
+// 同一个 shell 之后直接执行的 sudo -n 可以使用这次验证留下的凭据缓存（见 actions/sudopass.go）。
+const sudoPasswordScript = `IFS= read -r __p || __p=
+if ! command -v sudo >/dev/null 2>&1; then echo "__SPX__ nosudo"; else
+echo "__SPB__"
+if sudo -p '' -V >/dev/null 2>&1; then printf '%s\n' "$__p" | LC_ALL=C sudo -S -p '' -v 2>&1; else printf '%s\n' "$__p" | LC_ALL=C sudo -S -v 2>&1; fi
+__s=$?; __p=; echo; echo "__SPX__ $__s"
+if LC_ALL=C sudo -n -v >/dev/null 2>&1; then echo "__SPT__ ok"; else echo "__SPT__ no"; fi
+fi
+`
+
+// sudoPWResult sudo 密码的验证结果。
+type sudoPWResult struct {
+	ok     bool // 密码通过验证，之后的 sudo -n 可以执行
+	status string
+	detail string
+}
+
+// parseSudoPassword 解析 sudoPasswordScript 的输出。
+func parseSudoPassword(out, user string) sudoPWResult {
+	var msgs []string
+	code, cached, in := "", false, false
+	for _, l := range strings.Split(out, "\n") {
+		t := strings.TrimSpace(l)
+		switch {
+		case t == "__SPB__":
+			in = true
+		case strings.HasPrefix(t, "__SPX__"):
+			in, code = false, strings.TrimSpace(strings.TrimPrefix(t, "__SPX__"))
+		case strings.HasPrefix(t, "__SPT__"):
+			cached = strings.TrimSpace(strings.TrimPrefix(t, "__SPT__")) == "ok"
+		case in:
+			// sudo-rs 0.2 不支持 -p，提示语会和错误输出在同一行
+			if t = strings.TrimSpace(strings.TrimPrefix(t, "[sudo: authenticate] Password:")); t != "" {
+				msgs = append(msgs, t)
+			}
+		}
+	}
+	text := strings.Join(msgs, "\n")
+	has := func(subs ...string) bool {
+		for _, s := range subs {
+			if strings.Contains(text, s) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case code == "nosudo":
+		return sudoPWResult{status: "fail", detail: "目标机没有 sudo 命令"}
+	case cached:
+		return sudoPWResult{ok: true, status: "ok", detail: "sudo 密码正确：sudo 需要密码时由 xxdeploy 自动输入"}
+	case has("may not run sudo", "is not in the sudoers file"):
+		return sudoPWResult{status: "fail", detail: fmt.Sprintf("用户 %s 没有 sudo 权限，需要管理员在 sudoers 中授权：%s", user, text)}
+	case has("incorrect password", "Authentication failed", "incorrect authentication"):
+		return sudoPWResult{status: "fail", detail: "sudo 密码不正确，请修改服务器配置中的 sudo 密码（" + msgs[len(msgs)-1] + "）"}
+	case code == "0":
+		return sudoPWResult{status: "fail", detail: "sudo 密码验证通过，但服务器要求每次 sudo 都输入密码（sudoers 中 timestamp_timeout=0），xxdeploy 无法自动输入"}
+	case text == "":
+		return sudoPWResult{status: "fail", detail: "sudo 密码验证失败（退出码 " + code + "）"}
+	}
+	return sudoPWResult{status: "fail", detail: "sudo 密码验证失败：" + text}
+}
 
 type sudoState int
 

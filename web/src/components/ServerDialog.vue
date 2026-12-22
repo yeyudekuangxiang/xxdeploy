@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { CircleCheckFilled, CircleCloseFilled, Connection, Lock, RemoveFilled, WarningFilled } from '@element-plus/icons-vue'
 import { api, errMsg } from '../api'
 import type { Server, ServerInput, ServerTest } from '../types'
-import { authMeta } from '../utils'
+import { authMeta, sudoMeta } from '../utils'
 
 const props = defineProps<{ server: Server | null; autoTest?: boolean }>()
 const emit = defineEmits<{ (e: 'saved', s: Server): void }>()
@@ -17,7 +17,8 @@ const test = ref<ServerTest | null>(null)
 const isNew = computed(() => !props.server)
 
 function blank(): ServerInput {
-  return { name: '', host: '', port: 22, user: 'deploy', authType: 'password', keySource: 'path', keyPath: '~/.ssh/id_ed25519', description: '', password: '', keyContent: '', passphrase: '', hostKey: '' }
+  return { name: '', host: '', port: 22, user: 'deploy', authType: 'password', keySource: 'path', keyPath: '~/.ssh/id_ed25519', description: '', password: '', keyContent: '', passphrase: '', hostKey: '',
+    sudoMode: '', sudoPassword: '' }
 }
 
 watch(visible, async (v) => {
@@ -26,12 +27,18 @@ watch(visible, async (v) => {
   const s = props.server
   form.value = s
     ? { id: s.id, name: s.name, host: s.host, port: s.port || 22, user: s.user, authType: s.authType, keySource: s.hasKeyContent ? 'content' : 'path',
-        keyPath: s.keyPath || '~/.ssh/id_ed25519', description: s.description, password: '', keyContent: '', passphrase: '', hostKey: '' }
+        keyPath: s.keyPath || '~/.ssh/id_ed25519', description: s.description, password: '', keyContent: '', passphrase: '', hostKey: '',
+        sudoMode: s.sudoMode || '', sudoPassword: '' }
     : blank()
   if (props.autoTest && s) {
     await nextTick()
     runTest()
   }
+})
+
+// 「使用登录密码」只适用于账号密码登录
+watch(() => form.value.authType, (t) => {
+  if (t !== 'password' && form.value.sudoMode === 'login') form.value.sudoMode = 'custom'
 })
 
 const trusted = computed(() => {
@@ -144,6 +151,18 @@ const savedHint = (has?: boolean) => (has ? '已保存，留空表示不修改' 
       </template>
       <el-form-item v-if="form.authType === 'agent'" label="">
         <div class="form-hint">会依次尝试 ssh-agent 中的密钥和 ~/.ssh 下未加密的 id_ed25519 / id_ecdsa / id_rsa。私钥有密码时请先 ssh-add，或改用「私钥」方式。</div>
+      </el-form-item>
+      <el-form-item label="sudo">
+        <el-radio-group v-model="form.sudoMode">
+          <el-radio value="">{{ sudoMeta[''].label }}</el-radio>
+          <el-radio value="login" :disabled="form.authType !== 'password'">{{ sudoMeta.login.label }}</el-radio>
+          <el-radio value="custom">{{ sudoMeta.custom.label }}</el-radio>
+        </el-radio-group>
+        <div class="form-hint" style="width: 100%">{{ sudoMeta[form.sudoMode].desc }}</div>
+      </el-form-item>
+      <el-form-item v-if="form.sudoMode === 'custom'" label="sudo 密码" :required="!server?.hasSudoPassword">
+        <el-input v-model="form.sudoPassword" type="password" show-password autocomplete="new-password"
+          :placeholder="savedHint(server?.hasSudoPassword) || '登录用户执行 sudo 时要输入的密码'" />
       </el-form-item>
       <el-form-item label="说明">
         <el-input v-model="form.description" placeholder="可选，如所属客户、环境" />

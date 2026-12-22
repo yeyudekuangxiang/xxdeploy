@@ -140,10 +140,19 @@ func hostKeyInfo(err error) *HostKeyInfo {
 }
 
 func runRemote(ctx context.Context, c *sshx.Client, cmd string) (string, string, int, error) {
+	return runRemoteInput(ctx, c, cmd, "")
+}
+
+// runRemoteInput 与 runRemote 相同，并把 stdin 作为远程命令的标准输入。
+func runRemoteInput(ctx context.Context, c *sshx.Client, cmd, stdin string) (string, string, int, error) {
 	var out, errb bytes.Buffer
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	code, err := c.Run(ctx, cmd, sshx.RunOptions{Stdout: &out, Stderr: &errb})
+	o := sshx.RunOptions{Stdout: &out, Stderr: &errb}
+	if stdin != "" {
+		o.Stdin = strings.NewReader(stdin)
+	}
+	code, err := c.Run(ctx, cmd, o)
 	return out.String(), errb.String(), code, err
 }
 
@@ -220,15 +229,25 @@ func TestServer(ctx context.Context, rem *Remote) *ServerTest {
 	m := markers(out)
 	add("目标系统", "ok", "%s", first(m, "OS"))
 	add("登录用户", "ok", "%s", first(m, "ID"))
+	sudoPW := rem.Server.SudoPassword(rem.Secrets)
 	switch {
 	case strings.HasPrefix(first(m, "ID"), "uid=0("):
 		add("sudo", "ok", "登录用户为 root，不需要 sudo")
+	case sudoPW != "":
+		// 与执行时相同的方式验证一次 sudo 密码（密码错误时只尝试一次）
+		if sout, _, _, err := runRemoteInput(ctx, c, "sh -c "+render.Quote(sudoPasswordScript), sudoPW+"\n"); err != nil {
+			add("sudo 密码", "fail", "验证 sudo 密码失败：%v", err)
+		} else {
+			r := parseSudoPassword(sout, rem.Server.User)
+			add("sudo 密码", r.status, "%s", r.detail)
+		}
 	case first(m, "SUDO") == "all":
 		add("sudo", "ok", "sudo -n 免密可用（不限命令）")
 	case len(m["SUDOL"]) > 0:
 		add("sudo", "ok", "已免密授权的命令：\n%s", strings.Join(m["SUDOL"], "\n"))
 	default:
-		add("sudo", "warn", "sudo -n 不可用：停止 / 启动服务、覆盖应用目录等步骤需要免密 sudo 授权（在流程编辑页点「预检」可查看建议的 sudoers 配置）")
+		add("sudo", "warn", "sudo -n 不可用：停止 / 启动服务、覆盖应用目录等步骤需要 sudo。请在下面的「sudo」中选择使用登录密码或填写 sudo 密码，"+
+			"或在目标机 sudoers 中为登录用户免密授权（在流程编辑页点「预检」可查看建议的 sudoers 配置）")
 	}
 	have := map[string]bool{}
 	for _, c := range m["CMD"] {
@@ -769,6 +788,12 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 	}
 	// sudo -l 只说明是否允许执行，-l -l 才能看出匹配的规则是否免密（见 sudo.go）；最后列出全部权限供较早的 sudo 版本对照
 	var script strings.Builder
+	// 服务器配置了 sudo 密码时，先与执行时一样验证一次密码；之后同一个 shell 里的 sudo -n -l 可以用上这次验证，
+	// 只需要确认 sudoers 允许执行。密码验证失败时按免密方式判断（免密规则的命令照常能执行）。
+	sudoPW := rem.Server.SudoPassword(rem.Secrets)
+	if sudoPW != "" {
+		script.WriteString(sudoPasswordScript)
+	}
 	for i, ck := range checks {
 		args := make([]string, len(ck.argv))
 		for j, a := range ck.argv {
@@ -777,24 +802,39 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 		if ck.runAs != "" {
 			args = append([]string{"-u", render.Quote(ck.runAs)}, args...)
 		}
+		if sudoPW != "" {
+			fmt.Fprintf(&script, `LC_ALL=C sudo -n -l %s >/dev/null 2>&1; echo "__SUDOT__ %d $?"; `, strings.Join(args, " "), i)
+		}
 		fmt.Fprintf(&script, `o=$(LC_ALL=C sudo -n -l -l %s 2>&1); echo "__SUDO__ %d $?"; printf '%%s\n' "$o" | sed 's/^/__SUDO%dO__ /'; `, strings.Join(args, " "), i, i)
 	}
 	script.WriteString(`LC_ALL=C sudo -n -l -l 2>/dev/null | sed 's/^/__SUDOL__ /'`)
-	sout, _, _, err := runRemote(ctx, c, script.String())
+	wire, stdin := script.String(), ""
+	if sudoPW != "" {
+		wire, stdin = "sh -c "+render.Quote(wire), sudoPW+"\n"
+	}
+	sout, _, _, err := runRemoteInput(ctx, c, wire, stdin)
 	if err != nil {
 		add("sudo 授权", "fail", "检查 sudo 授权失败：%v", err)
 		return out
 	}
 	sm := markers(sout)
-	codes := map[int]int{}
-	for _, l := range sm["SUDO"] {
-		if f := strings.Fields(l); len(f) == 2 {
-			n, _ := strconv.Atoi(f[0])
-			codes[n], _ = strconv.Atoi(f[1])
+	codes, withPW := map[int]int{}, map[int]int{}
+	for key, dst := range map[string]map[int]int{"SUDO": codes, "SUDOT": withPW} {
+		for _, l := range sm[key] {
+			if f := strings.Fields(l); len(f) == 2 {
+				n, _ := strconv.Atoi(f[0])
+				dst[n], _ = strconv.Atoi(f[1])
+			}
 		}
 	}
-	policy := parseSudoList(sm["SUDOL"])
 	user := first(m, "USER")
+	pwOK := false
+	if sudoPW != "" {
+		r := parseSudoPassword(sout, user)
+		add("sudo 密码", r.status, "%s", r.detail)
+		pwOK = r.ok
+	}
+	policy := parseSudoList(sm["SUDOL"])
 	timeStr := execTime.Format("20060102-150405")
 	var suggest []string
 	for i, ck := range checks {
@@ -804,17 +844,31 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 			add(name, "fail", "检查 sudo 授权失败：%s", ck.shown)
 			continue
 		}
-		switch state, rule := sudoVerdict(code, sm[fmt.Sprintf("SUDO%dO", i)], policy, ck.runAs); state {
-		case sudoOK:
-			add(name, "ok", "已免密授权：%s", ck.shown)
-			continue
-		case sudoUnknown:
-			add(name, "warn", "sudoers 允许执行，但无法确认是否免密（规则写法预检无法判断）：%s", ck.shown)
-			continue
-		case sudoPassword:
-			add(name, "fail", "sudoers 允许执行，但匹配到的规则 %s 需要密码，执行时会因为需要密码而失败：%s", rule, ck.shown)
-		default:
-			add(name, "fail", "未授权（执行时会因为需要密码而失败）：%s", ck.shown)
+		if pwOK {
+			if c, ok := withPW[i]; ok && c == 0 {
+				add(name, "ok", "允许执行，sudo 需要密码时自动输入：%s", ck.shown)
+				continue
+			}
+			add(name, "fail", "sudoers 不允许执行该命令，需要管理员授权：%s", ck.shown)
+		} else {
+			state, rule := sudoVerdict(code, sm[fmt.Sprintf("SUDO%dO", i)], policy, ck.runAs)
+			if state == sudoOK {
+				add(name, "ok", "已免密授权：%s", ck.shown)
+				continue
+			}
+			switch {
+			case state == sudoUnknown:
+				add(name, "warn", "sudoers 允许执行，但无法确认是否免密（规则写法预检无法判断）：%s", ck.shown)
+				continue
+			case state == sudoPassword && sudoPW != "":
+				add(name, "fail", "需要密码，但 sudo 密码没有通过验证（见上面的「sudo 密码」）：%s", ck.shown)
+			case state == sudoPassword:
+				add(name, "fail", "sudoers 允许执行，但匹配到的规则 %s 需要密码：%s。可以在「服务器」页面设置 sudo 密码，由 xxdeploy 自动输入", rule, ck.shown)
+			case sudoPW != "":
+				add(name, "fail", "sudo 密码没有通过验证，该命令也没有免密授权：%s", ck.shown)
+			default:
+				add(name, "fail", "未授权（执行时会因为需要密码而失败）：%s。可以在「服务器」页面设置 sudo 密码，或按下面的建议配置免密", ck.shown)
+			}
 		}
 		bin := ck.argv[0]
 		if !strings.HasPrefix(bin, "/") {
@@ -835,10 +889,18 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 		if runAs == "" {
 			runAs = "root"
 		}
-		suggest = append(suggest, masker.Mask(fmt.Sprintf("%s ALL=(%s) NOPASSWD: %s", user, runAs, strings.Join(parts, " "))))
+		tag := "NOPASSWD: "
+		if pwOK {
+			tag = "" // 已经能自动输入密码，只缺授权
+		}
+		suggest = append(suggest, masker.Mask(fmt.Sprintf("%s ALL=(%s) %s%s", user, runAs, tag, strings.Join(parts, " "))))
 	}
 	if len(suggest) > 0 {
-		add("建议的 sudoers 配置", "warn", "请管理员在目标机上执行 sudo visudo -f /etc/sudoers.d/xxdeploy，添加：\n%s\n（这个文件排在 sudoers 的最后，其中的免密规则优先于 %%sudo ALL=(ALL:ALL) ALL 这类需要密码的规则）", strings.Join(suggest, "\n"))
+		note := "（这个文件排在 sudoers 的最后，其中的免密规则优先于 %sudo ALL=(ALL:ALL) ALL 这类需要密码的规则）"
+		if pwOK {
+			note = "（登录用户的 sudo 密码已经设置，这些规则不需要 NOPASSWD）"
+		}
+		add("建议的 sudoers 配置", "warn", "请管理员在目标机上执行 sudo visudo -f /etc/sudoers.d/xxdeploy，添加：\n%s\n%s", strings.Join(suggest, "\n"), note)
 	}
 	return out
 }
