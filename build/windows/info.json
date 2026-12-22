@@ -1,0 +1,17 @@
+{
+	"fixed": {
+		"file_version": "0.5.0",
+		"product_version": "0.5.0"
+	},
+	"info": {
+		"0409": {
+			"Comments": "本地发布编排器：把 .NET 应用发布到 Linux 服务器",
+			"CompanyName": "yeyudekuangxiang",
+			"FileDescription": "xxdeploy 发布编排器",
+			"FileVersion": "0.5.0",
+			"LegalCopyright": "© 2026 yeyudekuangxiang",
+			"ProductName": "xxdeploy",
+			"ProductVersion": "0.5.0"
+		}
+	}
+}

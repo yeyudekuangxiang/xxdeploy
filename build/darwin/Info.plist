@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+    <dict>
+        <key>CFBundlePackageType</key>
+            <string>APPL</string>
+        <key>CFBundleName</key>
+            <string>xxdeploy</string>
+        <key>CFBundleDisplayName</key>
+            <string>xxdeploy</string>
+        <key>CFBundleExecutable</key>
+            <string>xxdeploy</string>
+        <key>CFBundleIdentifier</key>
+            <string>com.yeyudekuangxiang.xxdeploy</string>
+        <key>CFBundleVersion</key>
+            <string>0.5.0</string>
+        <key>CFBundleGetInfoString</key>
+            <string>本地发布编排器：把 .NET 应用发布到 Linux 服务器</string>
+        <key>CFBundleShortVersionString</key>
+            <string>0.5.0</string>
+        <key>CFBundleIconFile</key>
+            <string>icons</string>
+        <key>CFBundleDevelopmentRegion</key>
+            <string>zh_CN</string>
+        <key>LSApplicationCategoryType</key>
+            <string>public.app-category.developer-tools</string>
+        <key>LSMinimumSystemVersion</key>
+            <string>12.0.0</string>
+        <key>NSHighResolutionCapable</key>
+            <string>true</string>
+        <key>NSHumanReadableCopyright</key>
+            <string>© 2026 yeyudekuangxiang</string>
+        <!-- 窗口加载本机服务的页面（http://127.0.0.1:端口），需要允许访问本机网络 -->
+        <key>NSAppTransportSecurity</key>
+        <dict>
+            <key>NSAllowsLocalNetworking</key>
+            <true/>
+        </dict>
+    </dict>
+</plist>

@@ -1,0 +1,286 @@
+# 发布：在 master 上打 v 开头的标签并推送时，构建桌面版（macOS、Windows）与浏览器版，发布到 GitHub Release。
+#
+#   git tag v0.5.0 && git push origin v0.5.0
+#
+# 标签格式 v主版本.次版本.修订号（可带预发布后缀，如 v0.6.0-beta.1，发布为预发布版本）。
+# 标签指向的提交必须已经在 master 上，否则不发布。
+# 也可以在 Actions 页面手动运行：只构建产物（在运行记录里下载），不发布 Release。
+
+name: 发布
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  WAILS_VERSION: v3.1.0
+  GO_VERSION: '1.26.x'
+  NODE_VERSION: '24'
+
+jobs:
+  prepare:
+    name: 检查版本
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: v
+        name: 解析版本号，确认标签在 master 上
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag="$GITHUB_REF_NAME"
+            if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::标签 ${tag} 的格式应为 v主版本.次版本.修订号，例如 v0.5.0 或 v0.6.0-beta.1"
+              exit 1
+            fi
+            git fetch --no-tags origin master
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/master; then
+              echo "::error::标签 ${tag} 指向的提交不在 master 分支上，不发布"
+              exit 1
+            fi
+            version="${tag#v}"
+            release=true
+          else
+            version="0.0.0-dev.$(git rev-parse --short HEAD)"
+            release=false
+          fi
+          prerelease=false
+          if [[ "$version" == *-* ]]; then prerelease=true; fi
+          {
+            echo "version=$version"
+            echo "release=$release"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          # 变量后面紧跟中文时必须写成 ${var}，否则部分区域设置下 bash 会把中文的字节当成变量名的一部分
+          echo "版本：${version}（发布 Release：${release}，预发布：${prerelease}）"
+
+  test:
+    name: 测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 前端类型检查与构建
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Go 检查与测试
+        run: |
+          go vet ./...
+          go test -race ./...
+
+  macos:
+    name: 桌面版 macOS
+    needs: [prepare, test]
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 安装前端依赖与 wails3
+        run: |
+          (cd web && npm ci --no-audit --no-fund)
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: 构建通用版 .app（Apple 芯片 + Intel）
+        run: |
+          go run ./scripts/setversion "$VERSION"
+          wails3 task darwin:package:universal VERSION="$VERSION"
+          lipo -archs build/bin/xxdeploy.app/Contents/MacOS/xxdeploy
+          codesign --verify --deep --strict build/bin/xxdeploy.app
+      - name: 打包
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent build/bin/xxdeploy.app "dist/xxdeploy-${VERSION}-macos-universal.zip"
+          ls -la dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xxdeploy-macos
+          path: dist/*
+          retention-days: 7
+          if-no-files-found: error
+
+  windows:
+    name: 桌面版 Windows
+    needs: [prepare, test]
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 安装 NSIS
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+            "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+      - name: 安装前端依赖与 wails3
+        run: |
+          (cd web && npm ci --no-audit --no-fund)
+          go install "github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: 构建可执行文件与安装程序
+        run: |
+          makensis -VERSION
+          go run ./scripts/setversion "$VERSION"
+          wails3 task windows:package VERSION="$VERSION"
+          ls -la build/bin
+      - name: 打包
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/bin/xxdeploy-amd64-installer.exe "dist/xxdeploy-${env:VERSION}-windows-amd64-setup.exe"
+          Compress-Archive -Path build/bin/xxdeploy.exe -DestinationPath "dist/xxdeploy-${env:VERSION}-windows-amd64-portable.zip"
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xxdeploy-windows
+          path: dist/*
+          retention-days: 7
+          if-no-files-found: error
+
+  web:
+    name: 浏览器版
+    needs: [prepare, test]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 构建前端
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: 交叉编译
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          mkdir -p dist stage
+          for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64; do
+            os="${target%/*}"; arch="${target#*/}"
+            name="xxdeploy-web-${VERSION}-${os}-${arch}"
+            exe=xxdeploy; [[ "$os" == windows ]] && exe=xxdeploy.exe
+            rm -rf "stage/$name" && mkdir -p "stage/$name"
+            GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "stage/$name/$exe" .
+            cp README.md "stage/$name/"
+            if [[ "$os" == windows ]]; then
+              (cd stage && zip -qr "../dist/$name.zip" "$name")
+            else
+              tar -C stage -czf "dist/$name.tar.gz" "$name"
+            fi
+          done
+          ls -la dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: xxdeploy-web
+          path: dist/*
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    name: 发布 Release
+    needs: [prepare, macos, windows, web]
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: xxdeploy-*
+          path: dist
+          merge-multiple: true
+      - name: 生成校验值与说明
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cat > ../notes.md <<EOF
+          ## 下载
+
+          | 文件 | 说明 |
+          | --- | --- |
+          | xxdeploy-${VERSION}-macos-universal.zip | macOS 桌面版（Apple 芯片与 Intel 通用），解压后把 xxdeploy.app 拖到「应用程序」 |
+          | xxdeploy-${VERSION}-windows-amd64-setup.exe | Windows 桌面版安装程序（会自动安装 WebView2 运行时） |
+          | xxdeploy-${VERSION}-windows-amd64-portable.zip | Windows 桌面版免安装（需要系统已有 WebView2，Windows 10/11 一般自带） |
+          | xxdeploy-web-${VERSION}-*.tar.gz / .zip | 浏览器版：命令行启动，在浏览器中打开页面 |
+          | SHA256SUMS.txt | 所有文件的 SHA-256 校验值 |
+
+          桌面版与浏览器版共用数据目录 \`~/.xxdeploy\`，但不能同时运行。
+
+          **macOS 首次打开**：应用没有 Apple 开发者签名，下载后先执行 \`xattr -dr com.apple.quarantine /Applications/xxdeploy.app\`，或在「系统设置 → 隐私与安全性」中点「仍要打开」。
+
+          **Windows**：程序没有代码签名，SmartScreen 提示时点「更多信息 → 仍要运行」。
+
+          EOF
+      - name: 创建或更新 Release
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            # 重新运行时只替换附件
+            gh release upload "$tag" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            flags=()
+            if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
+            gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "xxdeploy ${tag}" --notes-file notes.md --generate-notes "${flags[@]}"
+          fi

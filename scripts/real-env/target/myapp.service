@@ -1,0 +1,20 @@
+[Unit]
+Description=MyApp (ASP.NET Core sample)
+After=network.target
+# 首次发布前没有程序文件，此时不启动
+ConditionPathExists=/var/www/myapp/MyApp.dll
+
+[Service]
+Type=simple
+User=myapp
+WorkingDirectory=/var/www/myapp
+ExecStart=/usr/bin/dotnet /var/www/myapp/MyApp.dll
+Environment=ASPNETCORE_URLS=http://127.0.0.1:5000
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=DOTNET_NOLOGO=1
+Restart=on-failure
+RestartSec=3
+SyslogIdentifier=myapp
+
+[Install]
+WantedBy=multi-user.target

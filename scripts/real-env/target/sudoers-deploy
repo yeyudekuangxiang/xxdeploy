@@ -1,0 +1,6 @@
+# 发布用户 deploy 只能免密执行 xxdeploy 预置步骤用到的停服、启动、备份、覆盖命令
+# （命令与参数需与 xxdeploy 执行的完全一致，可在流程编辑页点「预检」查看建议的配置）
+deploy ALL=(root) NOPASSWD: /usr/bin/systemctl stop myapp.service, \
+    /usr/bin/systemctl start myapp.service, \
+    /usr/bin/cp -a /var/www/myapp /var/backups/myapp-*, \
+    /usr/bin/rsync -a --checksum --itemize-changes /tmp/myapp-upgrade/stage/ /var/www/myapp/

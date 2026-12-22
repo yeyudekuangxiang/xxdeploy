@@ -1,0 +1,65 @@
+version: '3'
+
+# Windows 桌面版。Windows 后端不需要 CGO，可以在任意系统上交叉编译；生成安装程序需要 makensis（NSIS）。
+# 注意：各个被引入的 Taskfile 的顶层 vars 会合并到同一个作用域，变量名要加平台前缀，避免互相覆盖。
+
+includes:
+  common: ../Taskfile.yml
+
+vars:
+  # -H windowsgui：图形界面程序，启动时不弹出控制台窗口
+  WINDOWS_BUILD_FLAGS: '-tags desktop,production -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui -X main.version={{.VERSION}}"'
+
+tasks:
+  build:
+    summary: 构建 Windows 可执行文件 build/bin/xxdeploy.exe（默认 amd64；ARCH=arm64 指定架构）
+    deps:
+      - task: common:build:frontend
+    cmds:
+      - task: generate:syso
+        vars:
+          ARCH: '{{.WIN_ARCH}}'
+      - go build {{.WINDOWS_BUILD_FLAGS}} -o "{{.BIN_DIR}}/{{.APP_NAME}}.exe" .
+      # 资源文件只用于桌面版，删掉以免带进浏览器版的 Windows 构建
+      - cmd: powershell -NoProfile -Command "Remove-Item -Force -ErrorAction SilentlyContinue *.syso"
+        platforms: [windows]
+      - cmd: rm -f *.syso
+        platforms: [linux, darwin]
+    vars:
+      WIN_ARCH: '{{.ARCH | default "amd64"}}'
+    env:
+      GOOS: windows
+      GOARCH: '{{.WIN_ARCH}}'
+      CGO_ENABLED: '0'
+
+  generate:syso:
+    summary: 生成图标、清单与版本信息资源（.syso）
+    dir: build
+    cmds:
+      - wails3 generate syso -arch {{.WIN_ARCH}} -icon windows/icon.ico -manifest windows/wails.exe.manifest -info windows/info.json -out ../wails_windows_{{.WIN_ARCH}}.syso
+    vars:
+      WIN_ARCH: '{{.ARCH | default "amd64"}}'
+
+  package:
+    summary: 生成安装程序 build/bin/xxdeploy-<架构>-installer.exe（含 WebView2 运行时引导程序）
+    deps:
+      - task: build
+        vars:
+          ARCH: '{{.WIN_ARCH}}'
+    dir: build/windows/nsis
+    preconditions:
+      - sh: makensis -VERSION
+        msg: "需要 NSIS（makensis）：Windows 上 winget install NSIS.NSIS，macOS 上 brew install makensis"
+    cmds:
+      - wails3 generate webview2bootstrapper -dir "{{.ROOT_DIR}}/build/windows/nsis"
+      - makensis -DARG_WAILS_{{.WIN_ARG_FLAG}}_BINARY="{{fromSlash (printf "%s/%s/%s.exe" .ROOT_DIR .BIN_DIR .APP_NAME)}}" project.nsi
+    vars:
+      WIN_ARCH: '{{.ARCH | default "amd64"}}'
+      WIN_ARG_FLAG: '{{if eq .WIN_ARCH "arm64"}}ARM64{{else}}AMD64{{end}}'
+
+  run:
+    summary: 构建并运行（Windows 上）
+    deps:
+      - task: build
+    cmds:
+      - '{{.BIN_DIR}}/{{.APP_NAME}}.exe'

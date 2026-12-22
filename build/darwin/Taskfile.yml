@@ -1,0 +1,81 @@
+version: '3'
+
+# macOS 桌面版。需要在 macOS 上构建（CGO 调用 AppKit / WebKit），需要 Xcode 命令行工具。
+# 注意：各个被引入的 Taskfile 的顶层 vars 会合并到同一个作用域，变量名要加平台前缀，避免互相覆盖。
+
+includes:
+  common: ../Taskfile.yml
+
+vars:
+  # desktop：桌面版入口（main_desktop.go）；production：Wails 的发布模式
+  DARWIN_BUILD_FLAGS: '-tags desktop,production -trimpath -buildvcs=false -ldflags="-w -s -X main.version={{.VERSION}}"'
+  DARWIN_APP_BUNDLE: '{{.BIN_DIR}}/{{.APP_NAME}}.app'
+
+tasks:
+  build:
+    summary: 构建 macOS 可执行文件（默认当前架构；ARCH=amd64 / arm64 指定架构）
+    deps:
+      - task: common:build:frontend
+    cmds:
+      - wails3 tool prepare-macos-output --dir "{{.BIN_DIR}}"
+      # 上次的通用版（lipo 合并）不是 go build 认识的目标文件，不先删掉会拒绝覆盖
+      - rm -f "{{.OUTPUT}}"
+      - go build {{.DARWIN_BUILD_FLAGS}} -o "{{.OUTPUT}}" .
+    vars:
+      OUTPUT: '{{.OUTPUT | default (printf "%s/%s" .BIN_DIR .APP_NAME)}}'
+    env:
+      GOOS: darwin
+      GOARCH: '{{.ARCH | default ARCH}}'
+      CGO_ENABLED: '1'
+      CGO_CFLAGS: -mmacosx-version-min=12.0
+      CGO_LDFLAGS: -mmacosx-version-min=12.0
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+
+  build:universal:
+    summary: 构建 macOS 通用版可执行文件（arm64 + amd64）
+    deps:
+      - task: build
+        vars:
+          ARCH: amd64
+          OUTPUT: '{{.BIN_DIR}}/{{.APP_NAME}}-amd64'
+      - task: build
+        vars:
+          ARCH: arm64
+          OUTPUT: '{{.BIN_DIR}}/{{.APP_NAME}}-arm64'
+    cmds:
+      - lipo -create -output "{{.BIN_DIR}}/{{.APP_NAME}}" "{{.BIN_DIR}}/{{.APP_NAME}}-amd64" "{{.BIN_DIR}}/{{.APP_NAME}}-arm64"
+      - rm -f "{{.BIN_DIR}}/{{.APP_NAME}}-amd64" "{{.BIN_DIR}}/{{.APP_NAME}}-arm64"
+
+  package:
+    summary: 打包 .app（当前架构）
+    deps:
+      - task: build
+    cmds:
+      - task: create:app:bundle
+
+  package:universal:
+    summary: 打包 .app（通用版，发布用）
+    deps:
+      - task: build:universal
+    cmds:
+      - task: create:app:bundle
+
+  create:app:bundle:
+    summary: 生成 .app 并做临时签名（ad-hoc）
+    cmds:
+      - test -n "{{.DARWIN_APP_BUNDLE}}" && rm -rf -- "{{.DARWIN_APP_BUNDLE}}"
+      - mkdir -p "{{.DARWIN_APP_BUNDLE}}/Contents/MacOS" "{{.DARWIN_APP_BUNDLE}}/Contents/Resources"
+      - cp build/darwin/icons.icns "{{.DARWIN_APP_BUNDLE}}/Contents/Resources/"
+      - cp "{{.BIN_DIR}}/{{.APP_NAME}}" "{{.DARWIN_APP_BUNDLE}}/Contents/MacOS/"
+      - cp build/darwin/Info.plist "{{.DARWIN_APP_BUNDLE}}/Contents/"
+      # 没有开发者证书时做临时签名：Apple 芯片要求代码签名，下载后仍需按 README 说明解除隔离
+      - xattr -cr "{{.DARWIN_APP_BUNDLE}}"
+      - codesign --force --deep --sign - "{{.DARWIN_APP_BUNDLE}}"
+      - codesign --verify --deep --strict "{{.DARWIN_APP_BUNDLE}}"
+
+  run:
+    summary: 打包并运行
+    deps:
+      - task: package
+    cmds:
+      - '"{{.DARWIN_APP_BUNDLE}}/Contents/MacOS/{{.APP_NAME}}"'

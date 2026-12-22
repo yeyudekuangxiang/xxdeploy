@@ -1,0 +1,41 @@
+version: '3'
+
+# 各平台共用的任务。included 的任务默认在项目根目录执行。
+
+tasks:
+  install:frontend:deps:
+    summary: 安装前端依赖
+    dir: web
+    run: once
+    sources:
+      - package.json
+      - package-lock.json
+    generates:
+      - node_modules/.package-lock.json
+    preconditions:
+      - sh: npm --version
+        msg: "需要 Node.js 20.19+（含 npm）：https://nodejs.org/"
+    cmds:
+      - npm install --no-audit --no-fund
+
+  build:frontend:
+    summary: 构建前端（web/dist 嵌入到二进制中）
+    dir: web
+    # macOS 通用版并行构建两个架构，前端只构建一次
+    run: once
+    deps:
+      - task: install:frontend:deps
+    sources:
+      - '**/*'
+      - exclude: node_modules/**/*
+      - exclude: dist/**/*
+    generates:
+      - dist/index.html
+    cmds:
+      - npm run build
+
+  generate:icons:
+    summary: 由 build/appicon.png 重新生成 macOS（icons.icns）与 Windows（icon.ico）图标
+    dir: build
+    cmds:
+      - wails3 generate icons -input appicon.png -macfilename darwin/icons.icns -windowsfilename windows/icon.ico

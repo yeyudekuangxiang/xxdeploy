@@ -1,0 +1,36 @@
+version: '3'
+
+# 桌面版（Wails v3）的构建入口，用 wails3 task <任务> 运行，例如：
+#   wails3 task package                      当前平台的安装包（macOS：.app；Windows：安装程序）
+#   wails3 task darwin:package:universal     macOS 通用版 .app（Apple 芯片 + Intel）
+#   wails3 task windows:package              Windows 安装程序（需要 makensis）
+#   wails3 task windows:build                Windows 可执行文件（不需要 CGO，macOS 上也能交叉编译）
+# 可以加 VERSION=0.5.0 指定显示的版本号。产物在 build/bin/。
+# 浏览器版仍用 make build（输出 bin/xxdeploy），两者互不覆盖。
+
+vars:
+  APP_NAME: xxdeploy
+  BIN_DIR: build/bin
+  VERSION: '{{.VERSION | default "dev"}}'
+  GOOS: '{{.GOOS | default OS}}'
+
+includes:
+  common: ./build/Taskfile.yml
+  darwin: ./build/darwin/Taskfile.yml
+  windows: ./build/windows/Taskfile.yml
+
+tasks:
+  build:
+    summary: 构建当前平台的桌面版
+    cmds:
+      - task: '{{.GOOS}}:build'
+
+  package:
+    summary: 打包当前平台的桌面版
+    cmds:
+      - task: '{{.GOOS}}:package'
+
+  run:
+    summary: 构建并运行桌面版（数据目录与浏览器版相同，默认 ~/.xxdeploy）
+    cmds:
+      - task: '{{.GOOS}}:run'
