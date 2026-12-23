@@ -7,13 +7,13 @@ import (
 )
 
 func TestScanShellSimple(t *testing.T) {
-	sc := ScanShell("sudo -n docker pull docker.1ms.run/yeyudekuangxiang/checkin:latest ")
+	sc := ScanShell("sudo -n docker pull docker.io/library/nginx:latest ")
 	if !reflect.DeepEqual(sc.Names, []string{"sudo", "docker"}) || len(sc.Sudo) != 1 {
 		t.Fatalf("%+v", sc)
 	}
 	c := sc.Sudo[0]
-	if c.RunAs != "" || c.Why != "" || c.Text != "sudo -n docker pull docker.1ms.run/yeyudekuangxiang/checkin:latest" ||
-		!reflect.DeepEqual(c.Argv, []string{"docker", "pull", "docker.1ms.run/yeyudekuangxiang/checkin:latest"}) {
+	if c.RunAs != "" || c.Why != "" || c.Text != "sudo -n docker pull docker.io/library/nginx:latest" ||
+		!reflect.DeepEqual(c.Argv, []string{"docker", "pull", "docker.io/library/nginx:latest"}) {
 		t.Fatalf("%+v", c)
 	}
 	// 大小写写错的 sudo 不是 sudo，只是一个找不到的命令

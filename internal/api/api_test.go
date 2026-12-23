@@ -143,7 +143,7 @@ func TestSecurityGuards(t *testing.T) {
 
 func TestServerSudoPassword(t *testing.T) {
 	f := newAPI(t)
-	base := map[string]any{"name": "nas", "host": "10.0.0.20", "port": 30, "user": "jzl", "authType": "password", "password": "Login-Pa55"}
+	base := map[string]any{"name": "app02", "host": "10.0.0.20", "port": 2222, "user": "ops", "authType": "password", "password": "Login-Pa55"}
 	with := func(kv ...any) map[string]any {
 		m := map[string]any{}
 		for k, v := range base {
