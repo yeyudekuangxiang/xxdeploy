@@ -13,11 +13,11 @@
         <key>CFBundleIdentifier</key>
             <string>com.yeyudekuangxiang.xxdeploy</string>
         <key>CFBundleVersion</key>
-            <string>1.0.2</string>
+            <string>1.0.3</string>
         <key>CFBundleGetInfoString</key>
             <string>本地发布编排器：把 .NET 应用发布到 Linux 服务器</string>
         <key>CFBundleShortVersionString</key>
-            <string>1.0.2</string>
+            <string>1.0.3</string>
         <key>CFBundleIconFile</key>
             <string>icons</string>
         <key>CFBundleDevelopmentRegion</key>
