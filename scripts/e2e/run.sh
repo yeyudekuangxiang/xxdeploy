@@ -275,21 +275,26 @@ SP=$(jq -n --arg sid "$SID" '{name:"e2e-shared",enabled:true,target:{serverId:$s
   {id:"sh1",name:"进入目录并设置变量",enabled:true,action:"custom.remote",sharedSession:true,params:{command:"mkdir -p /tmp/xx-shared/sub && cd /tmp/xx-shared && export GREETING=\"hello world\" STAGE=1 && exit 0",remoteTimeout:"true"}},
   {id:"sh2",name:"继承并修改",enabled:true,action:"custom.remote",sharedSession:true,params:{command:"echo \"pwd=$(pwd)\" && echo \"g=$GREETING s=$STAGE\" && unset GREETING && export STAGE=2 && cd sub",remoteTimeout:"true"}},
   {id:"sh3",name:"独立会话",enabled:true,action:"custom.remote",params:{command:"echo \"pwd=$(pwd) g=${GREETING-none} s=${STAGE-none}\"",remoteTimeout:"true"}},
-  {id:"sh4",name:"再次共享",enabled:true,action:"custom.remote",sharedSession:true,params:{command:"echo \"pwd=$(pwd) g=${GREETING-none} s=${STAGE-none}\"",remoteTimeout:"false"}}]}')
+  {id:"sh4",name:"再次共享",enabled:true,action:"custom.remote",sharedSession:true,params:{command:"echo \"pwd=$(pwd) g=${GREETING-none} s=${STAGE-none}\"",remoteTimeout:"false"}},
+  {id:"sh5",name:"预置步骤：独立 SSH 会话",enabled:true,action:"service.logs",sharedSession:false,params:{service:"myapp.service",lines:"5"}},
+  {id:"sh6",name:"预置步骤：默认共享",enabled:true,action:"service.logs",params:{service:"myapp.service",lines:"5"}}]}')
 SPID=$(api POST /api/pipelines "$SP" | jq -r .id)
 api POST "/api/pipelines/$SPID/dry-run" | jq -e '.items[0].commands[0].note | test("共享 SSH 会话")' >/dev/null || fail "试运行应注明共享 SSH 会话"
 SX=$(api POST /api/executions "{\"pipelineId\":\"$SPID\"}" | jq -r .id)
-for s in sh1 sh2 sh3 sh4; do next_step "$SX" "$s"; expect_status "$SX" "$s" succeeded; done
+for s in sh1 sh2 sh3 sh4 sh5 sh6; do next_step "$SX" "$s"; expect_status "$SX" "$s" succeeded; done
 expect_log "$SX" sh2 "pwd=/tmp/xx-shared"
 expect_log "$SX" sh2 "g=hello world s=1"
 expect_log "$SX" sh3 "pwd=/home/deploy g=none s=none"
 expect_log "$SX" sh4 "pwd=/tmp/xx-shared/sub g=none s=2"
-for s in sh2 sh4; do
+for s in sh2 sh4 sh6; do
   expect_log "$SX" "$s" "使用本次发布的共享 SSH 连接"
   if step_log "$SX" "$s" | grep -q "连接服务器"; then fail "共享步骤 $s 不应重新登录"; fi
 done
-expect_log "$SX" sh3 "连接服务器"
-pass "共享步骤复用一个 SSH 连接，继承 cd、export、unset；独立步骤单独登录、不受影响"
+for s in sh3 sh5; do
+  expect_log "$SX" "$s" "连接服务器"
+  if step_log "$SX" "$s" | grep -q "使用本次发布的共享 SSH 连接"; then fail "独立步骤 $s 不应使用共享连接"; fi
+done
+pass "共享步骤复用一个 SSH 连接，继承 cd、export、unset；独立步骤（远程命令和勾选了「独立 SSH 会话」的预置步骤）单独登录、不受影响"
 # 预置的远程步骤也共用本次发布的连接：第一次发布中只有第一个远程步骤（上传）登录
 expect_log "$X" upload "连接服务器"
 for s in extract preview backup stop overwrite start status logs; do

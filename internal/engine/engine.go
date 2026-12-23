@@ -155,7 +155,7 @@ func (e *Engine) sharedStepRan(x *model.Execution, i int) bool {
 	latest := e.latestRuns(x.ID)
 	for j := 0; j < i; j++ {
 		st := &x.Snapshot.Steps[j]
-		if st.SharedSession && st.Action == model.ActionCustomRemote && latest[st.ID] != nil {
+		if actions.SharesState(st) && latest[st.ID] != nil {
 			return true
 		}
 	}
@@ -1226,9 +1226,9 @@ func (e *Engine) runStep(ctx context.Context, run *activeRun, x *model.Execution
 			}
 		},
 	}
-	// 远程步骤都使用本次执行共享的 SSH 连接，勾选了「独立 SSH 会话」的远程命令除外；
+	// 远程步骤使用本次执行共享的 SSH 连接，勾选了「独立 SSH 会话」的除外（model.Step.UsesSharedSSH）；
 	// 目录和环境变量只在共享会话的远程命令之间传递（见 actions.SharesState）。
-	if act.Remote() && (act.ID != model.ActionCustomRemote || s.SharedSession) {
+	if act.Remote() && s.UsesSharedSSH() {
 		var created bool
 		env.Shared, created = e.session(x.ID)
 		if created && actions.SharesState(s) && e.sharedStepRan(x, i) {

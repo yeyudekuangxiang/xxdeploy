@@ -7,7 +7,7 @@ import {
 } from '@element-plus/icons-vue'
 import { api, errMsg } from '../api'
 import type { ActionTool, CheckResult, Credential, DryRunItem, Issue, Pipeline, Repository, Server, Step, Variable } from '../types'
-import { authMeta, blankPipeline, builtinVars, deepClone, indexActions, normalizePipeline, randomId, serverAddress, stepOutputs, stepSummary, uniqueName } from '../utils'
+import { authMeta, blankPipeline, builtinVars, deepClone, indexActions, normalizePipeline, randomId, serverAddress, sshModeTitle, stepOutputs, stepSummary, uniqueName, usesSharedSSH } from '../utils'
 import StepEditDialog from '../components/StepEditDialog.vue'
 import IssueList from '../components/IssueList.vue'
 import DryRunDialog from '../components/DryRunDialog.vue'
@@ -437,8 +437,6 @@ const builtinText = builtinVars.map((b) => `{{${b.name}}} ${b.desc}`).join('\n')
             <div class="flags">
               <el-tag v-if="row.confirm" size="small" type="warning" effect="plain">执行前确认</el-tag>
               <el-tag v-if="row.continueOnError" size="small" type="info" effect="plain">失败可继续</el-tag>
-              <el-tag v-if="row.sharedSession && row.action === 'custom.remote'" size="small" type="success" effect="plain"
-                title="使用本次发布共享的 SSH 会话，继承之前共享步骤的目录和环境变量">共享会话</el-tag>
               <el-tooltip v-if="row.requires?.length" :content="'依赖：' + row.requires.map(stepName).join('、')">
                 <el-tag size="small" type="danger" effect="plain">前置 {{ row.requires.length }}</el-tag>
               </el-tooltip>
@@ -449,7 +447,10 @@ const builtinText = builtinVars.map((b) => `{{${b.name}}} ${b.desc}`).join('\n')
         <el-table-column label="操作" width="200">
           <template #default="{ row }">
             <el-tag size="small" class="op-tag" :type="idx.get(row.action)?.def.kind === 'remote' ? 'success' : 'primary'" effect="light" :title="idx.label(row.action)">{{ idx.label(row.action) }}</el-tag>
-            <div class="muted">{{ idx.get(row.action)?.def.kind === 'remote' ? '在服务器上' : '在本机' }}</div>
+            <div v-if="idx.get(row.action)?.def.kind === 'remote'" class="muted">
+              在服务器上 · <span class="ssh-mode" :class="{ own: !usesSharedSSH(row) }" :title="sshModeTitle(row)">{{ usesSharedSSH(row) ? '共享 SSH' : '独立 SSH' }}</span>
+            </div>
+            <div v-else class="muted">在本机</div>
           </template>
         </el-table-column>
         <el-table-column label="主要参数" min-width="280">
@@ -488,6 +489,8 @@ const builtinText = builtinVars.map((b) => `{{${b.name}}} ${b.desc}`).join('\n')
 .flags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px; }
 .op-tag { max-width: 100%; }
 .op-tag :deep(.el-tag__content) { overflow: hidden; text-overflow: ellipsis; }
+.ssh-mode { cursor: help; border-bottom: 1px dotted currentColor; }
+.ssh-mode.own { color: #b45309; }
 .step-ops { justify-content: center; gap: 12px; }
 .step-ops .el-button { font-size: 15px; }
 .flags:empty { display: none; }

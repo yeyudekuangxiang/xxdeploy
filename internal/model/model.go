@@ -263,9 +263,9 @@ type Step struct {
 	ContinueOnError bool     `json:"continueOnError"`
 	Confirm         bool     `json:"confirm"`
 	Requires        []string `json:"requires,omitempty"`
-	// SharedSession 仅远程命令使用：使用本次执行共享的 SSH 会话，继承之前共享步骤留下的当前目录和 export 的环境变量。
-	// false（1.0.1 及以前创建的步骤）表示独立 SSH 会话。
-	SharedSession bool `json:"sharedSession,omitempty"`
+	// SharedSession 远程步骤是否使用本次执行共享的 SSH 连接（页面上勾选「独立 SSH 会话」即为 false），见 UsesSharedSSH。
+	// 不设置时：远程命令为独立（1.0.1 及以前创建的步骤；页面上新建时设为 true），预置的远程操作为共享。
+	SharedSession *bool `json:"sharedSession,omitempty"`
 	// 仅自定义命令使用：成功退出码、版本提取正则。
 	SuccessCodes   []int  `json:"successCodes,omitempty"`
 	VersionPattern string `json:"versionPattern,omitempty"`
@@ -284,6 +284,15 @@ type Step struct {
 
 // Param 读取步骤参数。
 func (s *Step) Param(key string) string { return s.Params[key] }
+
+// UsesSharedSSH 远程步骤是否使用本次执行共享的 SSH 连接：设置了 SharedSession 时按设置，
+// 否则远程命令为独立（保持 1.0.1 及以前的行为），预置的远程操作为共享。只对远程步骤有意义。
+func (s *Step) UsesSharedSSH() bool {
+	if s.SharedSession != nil {
+		return *s.SharedSession
+	}
+	return s.Action != ActionCustomRemote
+}
 
 // OKCodes 返回视为成功的退出码，默认 [0]。
 func (s *Step) OKCodes() []int {

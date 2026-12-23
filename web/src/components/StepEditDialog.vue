@@ -4,7 +4,7 @@ import { ElMessage } from 'element-plus'
 import { InfoFilled, Plus } from '@element-plus/icons-vue'
 import { api } from '../api'
 import type { ActionDef, ActionParam, ActionTool, ProjectFile, Repository, Step, Variable } from '../types'
-import { builtinVars, deepClone, indexActions, outputWhere, refName, stepFromAction, stepOutputs, type StepContext } from '../utils'
+import { builtinVars, deepClone, indexActions, outputWhere, refName, stepFromAction, stepOutputs, usesSharedSSH, type StepContext } from '../utils'
 import RepoDialog from './RepoDialog.vue'
 
 const props = defineProps<{
@@ -25,6 +25,15 @@ const showAdvanced = ref(false)
 const isNew = computed(() => !props.steps.some((s) => s.id === props.step?.id))
 
 const def = computed<ActionDef | undefined>(() => (form.value ? idx.value.get(form.value.action)?.def : undefined))
+
+// 远程步骤的 SSH 会话：勾选「独立 SSH 会话」即 sharedSession = false；不设置时远程命令为独立、预置操作为共享
+const sharedSSH = computed(() => !!form.value && usesSharedSSH(form.value))
+const sshHint = computed(() => {
+  if (!sharedSSH.value) return '勾选（当前）：这一步单独登录，从登录时的目录和环境变量开始，执行完就断开，不受其他步骤影响。'
+  return form.value?.action === 'custom.remote'
+    ? '不勾选（当前）：使用本次发布共享的 SSH 连接，继承之前共享步骤结束时的当前目录和 export 的环境变量，像在同一个终端窗口里接着执行。没有 export 的变量、函数不会传下去。'
+    : '不勾选（当前）：使用本次发布共享的 SSH 连接，不用重新登录。预置操作不继承远程命令里的 cd、export，每条命令都从登录时的目录和环境变量开始，避免改过的 LANG、PATH 影响执行结果。'
+})
 const basicParams = computed(() => def.value?.params.filter((p) => !p.advanced) || [])
 const advancedParams = computed(() => def.value?.params.filter((p) => p.advanced) || [])
 const visibleParams = computed(() => (showAdvanced.value ? [...basicParams.value, ...advancedParams.value] : basicParams.value))
@@ -378,18 +387,9 @@ function save() {
         </el-form-item>
 
         <el-divider content-position="left">执行控制</el-divider>
-        <el-form-item v-if="form.action === 'custom.remote'" label="SSH 会话">
-          <el-checkbox :model-value="!form.sharedSession" @update:model-value="(v: boolean | string | number) => (form!.sharedSession = !v)">独立 SSH 会话</el-checkbox>
-          <div class="form-hint" style="width: 100%">
-            {{ form.sharedSession
-              ? '不勾选（当前）：使用本次发布共享的 SSH 连接，继承之前共享步骤结束时的当前目录和 export 的环境变量，像在同一个终端窗口里接着执行。没有 export 的变量、函数不会传下去。'
-              : '勾选（当前）：单独登录，从登录时的目录和环境变量开始，不受其他步骤影响。' }}
-          </div>
-        </el-form-item>
-        <el-form-item v-else-if="def?.kind === 'remote'" label="SSH 会话">
-          <div class="form-hint" style="width: 100%; margin-top: 0">
-            使用本次发布共享的 SSH 连接，不用每步重新登录。每条命令都从登录时的目录和环境变量开始，不继承远程命令里的 cd、export：预置操作只用绝对路径，并按工具的输出判断结果，继承 LANG、PATH 等可能改变输出或执行的程序。
-          </div>
+        <el-form-item v-if="def.kind === 'remote'" label="SSH 会话">
+          <el-checkbox :model-value="!sharedSSH" @update:model-value="(v: boolean | string | number) => (form!.sharedSession = !v)">独立 SSH 会话</el-checkbox>
+          <div class="form-hint" style="width: 100%">{{ sshHint }}</div>
         </el-form-item>
         <el-form-item label="超时（秒）">
           <el-input-number v-model="form.timeoutSec" :min="0" :max="604800" controls-position="right" />

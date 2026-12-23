@@ -147,7 +147,11 @@ export interface Step {
   /** 步骤产生的变量名（如 WorkProject），后续步骤可直接选择 */
   output?: string
   timeoutSec: number
-  /** 仅远程命令：使用本次发布共享的 SSH 会话（继承之前共享步骤的目录和 export 的环境变量） */
+  /**
+   * 远程步骤：是否使用本次发布共享的 SSH 连接（「独立 SSH 会话」即为 false），用 usesSharedSSH 读取。
+   * 不设置时远程命令为独立（旧步骤；新建时设为 true），预置的远程操作为共享。
+   * 共享的远程命令之间还继承目录和 export 的环境变量，预置操作不继承。
+   */
   sharedSession?: boolean
   continueOnError: boolean
   confirm: boolean

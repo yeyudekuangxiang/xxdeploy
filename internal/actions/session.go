@@ -17,8 +17,8 @@ import (
 	"xxdeploy/internal/sshx"
 )
 
-// Session 一次执行（发布）中共享的 SSH 会话。预置的远程步骤和没有勾选「独立 SSH 会话」的远程命令使用同一个连接；
-// 后者之间还传递当前目录和环境变量（SharesState）：
+// Session 一次执行（发布）中共享的 SSH 会话。没有勾选「独立 SSH 会话」的远程步骤（model.Step.UsesSharedSSH）使用同一个连接；
+// 其中的远程命令之间还传递当前目录和环境变量（SharesState）：
 //   - 复用同一个 SSH 连接（空闲 sessionIdle 后断开，下次使用时自动重新连接，目录和环境变量不受影响）；
 //   - 在这些步骤之间传递当前目录和 export 的环境变量，就像在同一个终端窗口里接着执行。
 //
@@ -45,10 +45,10 @@ type Session struct {
 var sessionIdle = 10 * time.Minute
 
 // SharesState 步骤是否在共享会话中传递当前目录和环境变量：只有共享会话的远程命令。
-// 预置的远程步骤（上传、停止服务、覆盖等）也使用共享连接，但每条命令都从登录时的环境开始：
+// 预置的远程步骤（上传、停止服务、覆盖等）使用共享连接时，每条命令也都从登录时的环境开始：
 // 它们只用绝对路径，结果要按工具的输出判断，继承之前步骤 export 的 LANG、PATH 等可能改变输出或执行的程序。
 func SharesState(s *model.Step) bool {
-	return s != nil && s.SharedSession && s.Action == model.ActionCustomRemote
+	return s != nil && s.Action == model.ActionCustomRemote && s.UsesSharedSSH()
 }
 
 // NewSession 创建一次执行的共享会话。
@@ -92,7 +92,7 @@ func (s *Session) acquire(x *Env) (*sshx.Client, map[string]bool, bool, error) {
 	}
 	s.client, s.caps, s.root = c, map[string]bool{}, false
 	s.root = probe(x, c, s.caps)
-	x.Info("这个连接在本次发布中共享：之后的远程步骤都使用它（勾选了「独立 SSH 会话」的远程命令除外）")
+	x.Info("这个连接在本次发布中共享：之后的远程步骤都使用它（勾选了「独立 SSH 会话」的步骤除外）")
 	return c, s.caps, s.root, nil
 }
 

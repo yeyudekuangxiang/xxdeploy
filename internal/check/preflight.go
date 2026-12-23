@@ -588,7 +588,7 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 	}
 	usesShared, sharedPath := false, false // sharedPath：之前的共享步骤修改过 PATH 或读取过其他脚本
 	for _, sv := range steps {
-		if sv.step.SharedSession && sv.act.ID == model.ActionCustomRemote {
+		if actions.SharesState(sv.step) {
 			usesShared = true
 		}
 	}
@@ -600,7 +600,7 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 		if !ok {
 			continue
 		}
-		if sv.step.SharedSession {
+		if actions.SharesState(sv.step) {
 			sc.ChangesPath = sc.ChangesPath || sharedPath
 			sharedPath = sc.ChangesPath
 		}

@@ -50,7 +50,7 @@ type Env struct {
 	ExecID     string
 	ExecTime   time.Time
 	SetVersion func(string)
-	// Shared 本次执行的共享 SSH 会话；只给没有勾选「独立 SSH 会话」的远程命令步骤设置。
+	// Shared 本次执行的共享 SSH 会话；只给没有勾选「独立 SSH 会话」的远程步骤设置。
 	Shared *Session
 
 	client     *sshx.Client

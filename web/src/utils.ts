@@ -215,9 +215,9 @@ export function stepFromAction(def: ActionDef, ctx?: StepContext): Step {
     requires: [],
     successCodes: [],
     versionPattern: '',
-    // 新建的远程命令默认使用本次发布共享的 SSH 会话
-    sharedSession: def.id === 'custom.remote',
   }
+  // 新建的远程命令默认使用本次发布共享的 SSH 会话（预置的远程操作不设置就是共享）
+  if (def.id === 'custom.remote') s.sharedSession = true
   if (ctx) {
     // 需要某类变量的参数：自动选择前面最近一个步骤产生的同类变量
     const outs = stepOutputs(ctx.before, ctx.idx).filter((o) => o.enabled)
@@ -232,6 +232,19 @@ export function stepFromAction(def: ActionDef, ctx?: StepContext): Step {
     s.output = uniqueName(def.output.name, taken)
   }
   return s
+}
+
+/** 远程步骤是否使用本次发布共享的 SSH 连接（与后端 Step.UsesSharedSSH 相同）：不设置时远程命令为独立，预置的远程操作为共享。 */
+export function usesSharedSSH(s: Pick<Step, 'action' | 'sharedSession'>): boolean {
+  return s.sharedSession ?? s.action !== 'custom.remote'
+}
+
+/** 远程步骤 SSH 会话方式的说明（步骤列表的悬停提示）。 */
+export function sshModeTitle(s: Pick<Step, 'action' | 'sharedSession'>): string {
+  if (!usesSharedSSH(s)) return '独立 SSH 会话：这一步单独登录，从登录时的目录和环境变量开始，执行完就断开'
+  return s.action === 'custom.remote'
+    ? '共享 SSH：使用本次发布共享的 SSH 连接，并继承之前共享步骤结束时的目录和 export 的环境变量'
+    : '共享 SSH：使用本次发布共享的 SSH 连接，不用重新登录；预置操作不继承目录和环境变量'
 }
 
 export function blankPipeline(): Pipeline {
@@ -256,7 +269,8 @@ export function normalizePipeline(p: Pipeline): Pipeline {
     Object.assign({ name: '', description: '', secret: false, source: 'plain' as const, value: '' }, v),
   )
   out.steps = (p.steps || []).map((s) =>
-    Object.assign({ description: '', timeoutSec: 0, continueOnError: false, confirm: false, versionPattern: '', sharedSession: false }, s, {
+    // sharedSession 不补默认值：不设置时远程命令和预置操作的含义不同（见 usesSharedSSH）
+    Object.assign({ description: '', timeoutSec: 0, continueOnError: false, confirm: false, versionPattern: '' }, s, {
       params: { ...(s.params || {}) },
       successCodes: s.successCodes || [],
       requires: s.requires || [],
