@@ -386,6 +386,11 @@ function save() {
               : '勾选（当前）：单独登录，从登录时的目录和环境变量开始，不受其他步骤影响。' }}
           </div>
         </el-form-item>
+        <el-form-item v-else-if="def?.kind === 'remote'" label="SSH 会话">
+          <div class="form-hint" style="width: 100%; margin-top: 0">
+            使用本次发布共享的 SSH 连接，不用每步重新登录。每条命令都从登录时的目录和环境变量开始，不继承远程命令里的 cd、export：预置操作只用绝对路径，并按工具的输出判断结果，继承 LANG、PATH 等可能改变输出或执行的程序。
+          </div>
+        </el-form-item>
         <el-form-item label="超时（秒）">
           <el-input-number v-model="form.timeoutSec" :min="0" :max="604800" controls-position="right" />
           <span class="form-hint inline">0 表示使用设置中的默认超时；超时后终止该步骤</span>

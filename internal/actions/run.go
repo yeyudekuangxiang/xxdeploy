@@ -450,7 +450,7 @@ func (x *Env) Remote(cmd Pair, o RunOpts) Proc {
 	}
 	wire, stdin, note := cmd.Real, o.Stdin, o.Note
 	var shared *sessionStep
-	if x.Shared != nil {
+	if x.Shared != nil && SharesState(x.Step) {
 		// 共享 SSH 会话：恢复上一个共享步骤留下的目录和环境变量，结束时记下新的状态（见 session.go）
 		shared = x.Shared.begin()
 		var carried string

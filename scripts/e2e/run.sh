@@ -290,6 +290,13 @@ for s in sh2 sh4; do
 done
 expect_log "$SX" sh3 "连接服务器"
 pass "共享步骤复用一个 SSH 连接，继承 cd、export、unset；独立步骤单独登录、不受影响"
+# 预置的远程步骤也共用本次发布的连接：第一次发布中只有第一个远程步骤（上传）登录
+expect_log "$X" upload "连接服务器"
+for s in extract preview backup stop overwrite start status logs; do
+  expect_log "$X" "$s" "使用本次发布的共享 SSH 连接"
+  if step_log "$X" "$s" | grep -q "连接服务器"; then fail "预置步骤 $s 不应重新登录"; fi
+done
+pass "预置的远程步骤共用本次发布的 SSH 连接（只在第一个远程步骤登录一次）"
 
 echo "== sudo 需要密码：由 xxdeploy 自动输入"
 OPS_PW='Ops-Pa55 w0rd!'

@@ -1226,10 +1226,12 @@ func (e *Engine) runStep(ctx context.Context, run *activeRun, x *model.Execution
 			}
 		},
 	}
-	if s.SharedSession && act.ID == model.ActionCustomRemote {
+	// 远程步骤都使用本次执行共享的 SSH 连接，勾选了「独立 SSH 会话」的远程命令除外；
+	// 目录和环境变量只在共享会话的远程命令之间传递（见 actions.SharesState）。
+	if act.Remote() && (act.ID != model.ActionCustomRemote || s.SharedSession) {
 		var created bool
 		env.Shared, created = e.session(x.ID)
-		if created && e.sharedStepRan(x, i) {
+		if created && actions.SharesState(s) && e.sharedStepRan(x, i) {
 			env.Warn("之前的共享步骤留下的目录和环境变量已经丢失（xxdeploy 重启过），这一步从登录时的状态开始")
 		}
 	}
