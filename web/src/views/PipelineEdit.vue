@@ -7,7 +7,7 @@ import {
 } from '@element-plus/icons-vue'
 import { api, errMsg } from '../api'
 import type { ActionTool, CheckResult, Credential, DryRunItem, Issue, Pipeline, Repository, Server, Step, Variable } from '../types'
-import { authMeta, blankPipeline, builtinVars, deepClone, indexActions, normalizePipeline, randomId, serverAddress, sshModeTitle, stepOutputs, stepSummary, uniqueName, usesSharedSSH } from '../utils'
+import { authMeta, blankPipeline, builtinVars, deepClone, indexActions, normalizePipeline, randomId, serverAddress, sshModeTip, stepOutputs, stepSummary, uniqueName, usesSharedSSH } from '../utils'
 import StepEditDialog from '../components/StepEditDialog.vue'
 import IssueList from '../components/IssueList.vue'
 import DryRunDialog from '../components/DryRunDialog.vue'
@@ -448,7 +448,11 @@ const builtinText = builtinVars.map((b) => `{{${b.name}}} ${b.desc}`).join('\n')
           <template #default="{ row }">
             <el-tag size="small" class="op-tag" :type="idx.get(row.action)?.def.kind === 'remote' ? 'success' : 'primary'" effect="light" :title="idx.label(row.action)">{{ idx.label(row.action) }}</el-tag>
             <div v-if="idx.get(row.action)?.def.kind === 'remote'" class="muted">
-              在服务器上 · <span class="ssh-mode" :class="{ own: !usesSharedSSH(row) }" :title="sshModeTitle(row)">{{ usesSharedSSH(row) ? '共享 SSH' : '独立 SSH' }}</span>
+              在服务器上 ·
+              <el-tooltip placement="top">
+                <template #content><div style="max-width: 320px; line-height: 1.6">{{ sshModeTip(row) }}</div></template>
+                <span class="ssh-mode" :class="{ own: !usesSharedSSH(row) }">{{ usesSharedSSH(row) ? '共享 SSH' : '独立 SSH' }}</span>
+              </el-tooltip>
             </div>
             <div v-else class="muted">在本机</div>
           </template>
@@ -489,7 +493,7 @@ const builtinText = builtinVars.map((b) => `{{${b.name}}} ${b.desc}`).join('\n')
 .flags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px; }
 .op-tag { max-width: 100%; }
 .op-tag :deep(.el-tag__content) { overflow: hidden; text-overflow: ellipsis; }
-.ssh-mode { cursor: help; border-bottom: 1px dotted currentColor; }
+.ssh-mode { border-bottom: 1px dotted currentColor; }
 .ssh-mode.own { color: #b45309; }
 .step-ops { justify-content: center; gap: 12px; }
 .step-ops .el-button { font-size: 15px; }

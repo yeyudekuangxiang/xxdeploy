@@ -240,11 +240,11 @@ export function usesSharedSSH(s: Pick<Step, 'action' | 'sharedSession'>): boolea
 }
 
 /** 远程步骤 SSH 会话方式的说明（步骤列表的悬停提示）。 */
-export function sshModeTitle(s: Pick<Step, 'action' | 'sharedSession'>): string {
-  if (!usesSharedSSH(s)) return '独立 SSH 会话：这一步单独登录，从登录时的目录和环境变量开始，执行完就断开'
+export function sshModeTip(s: Pick<Step, 'action' | 'sharedSession'>): string {
+  if (!usesSharedSSH(s)) return '独立 SSH：这一步单独登录，从登录时的目录和环境变量开始，执行完就断开。要改用共享连接，在步骤设置里取消勾选「独立 SSH 会话」。'
   return s.action === 'custom.remote'
-    ? '共享 SSH：使用本次发布共享的 SSH 连接，并继承之前共享步骤结束时的目录和 export 的环境变量'
-    : '共享 SSH：使用本次发布共享的 SSH 连接，不用重新登录；预置操作不继承目录和环境变量'
+    ? '共享 SSH：使用本次发布共享的 SSH 连接，并继承之前共享步骤结束时的目录和 export 的环境变量。要单独登录，在步骤设置里勾选「独立 SSH 会话」。'
+    : '共享 SSH：使用本次发布共享的 SSH 连接，不用重新登录；预置操作不继承目录和环境变量。要单独登录，在步骤设置里勾选「独立 SSH 会话」。'
 }
 
 export function blankPipeline(): Pipeline {
