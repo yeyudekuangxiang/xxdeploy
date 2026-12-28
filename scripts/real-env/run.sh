@@ -164,8 +164,10 @@ P=$(jq --arg sid "$SID" --arg rid "$RID" --arg rt "$TARGET_RID" '
   | (.steps[] | select(.id == "health") | .enabled) = true
 ' <<<"$P")
 api PUT "/api/pipelines/$PID" "$P" >/dev/null
-api GET /api/pipelines | jq -r --arg id "$PID" '.[] | select(.id == $id) | "   \(.name)：\(.enabledStepCount)/\(.stepCount) 个步骤启用，服务器 \(.server.name)，应用目录 \(.target.appDir)，保留文件 \(.target.keep)"'
-api GET "/api/pipelines/$PID" | jq -r '"   流程变量：\([.variables[].name] | join("、"))", "   步骤产生的变量：\([.steps[] | select(.output) | "\(.output)（\(.name)）"] | join(" → "))"'
+api GET /api/pipelines | jq -r --arg id "$PID" '.[] | select(.id == $id) | "   \(.name)：\(.enabledStepCount)/\(.stepCount) 个步骤启用，服务器 \(.server.name)"'
+api GET "/api/pipelines/$PID" | jq -r '"   流程变量：\([.variables[] | "\(.name)=\(.value)"] | join("、"))",
+  "   步骤中的设置：覆盖到 \(.steps[] | select(.id == "overwrite") | .params.appDir)，服务 \(.steps[] | select(.id == "stop") | .params.service)，解压时保留 \(.steps[] | select(.id == "extract") | .params.keep | gsub("\n"; "、"))",
+  "   步骤产生的变量：\([.steps[] | select(.output) | "\(.output)（\(.name)）"] | join(" → "))"'
 
 h1 "校验"
 V=$(api POST "/api/pipelines/$PID/validate")

@@ -21,10 +21,10 @@ var placeholderRe = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za
 // VarNameRe 用户变量名规则。
 var VarNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// Builtins 内置变量名。
+// Builtins 内置变量名。1.0.3 及以前的 Target.AppDir、Target.ServiceName 在读取流程时改为流程变量（见 model.Pipeline.Normalize）。
 var Builtins = []string{
 	"ExecutionId", "ExecutionTime", "PipelineName", "WorkDir",
-	"Target.Name", "Target.Host", "Target.Port", "Target.User", "Target.AppDir", "Target.ServiceName",
+	"Target.Name", "Target.Host", "Target.Port", "Target.User",
 }
 
 // IsBuiltin 判断是否为内置变量（含 Target 前缀保留字）。
@@ -76,7 +76,7 @@ type Env struct {
 
 type entry struct {
 	def    *model.Variable // 用户变量
-	tpl    string          // 内置 Target 字段或步骤输出的模板
+	tpl    string          // 步骤输出的模板
 	fixed  bool            // 固定值内置变量
 	output bool            // 步骤产生的变量
 	secret bool
@@ -138,10 +138,11 @@ func NewResolver(p *model.Pipeline, env Env) *Resolver {
 	fixed("Target.Host", srv.Host)
 	fixed("Target.Port", port)
 	fixed("Target.User", srv.User)
-	r.vars["Target.AppDir"] = &entry{tpl: p.Target.AppDir}
-	r.vars["Target.ServiceName"] = &entry{tpl: p.Target.ServiceName}
 	return r
 }
+
+// Pipeline 返回解析使用的流程（步骤的参数需要参照其他步骤时使用）。
+func (r *Resolver) Pipeline() *model.Pipeline { return r.p }
 
 // Settings 返回解析使用的设置。
 func (r *Resolver) Settings() model.Settings { return r.env.Settings }

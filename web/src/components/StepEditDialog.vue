@@ -122,7 +122,7 @@ function varGroups(p: ActionParam) {
   })
   const rec = outs.filter((o) => o.kind === p.accept).reverse().map(toOpt)
   const others = outs.filter((o) => o.kind !== p.accept).reverse().map(toOpt)
-  const builtins = (remote ? ['Target.AppDir'] : ['WorkDir']).map((n) => ({
+  const builtins = (remote ? [] : ['WorkDir']).map((n) => ({
     value: `{{${n}}}`, name: n, desc: builtinVars.find((b) => b.name === n)?.desc || '',
   }))
   return [

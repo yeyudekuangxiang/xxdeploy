@@ -77,6 +77,8 @@ type Param struct {
 	RepoType string `json:"repoType,omitempty"`
 	Min      int    `json:"min,omitempty"`
 	Max      int    `json:"max,omitempty"`
+	// Inherit 在页面上新建步骤时，沿用前面步骤中同名参数的值（如服务名、应用目录）。
+	Inherit bool `json:"inherit,omitempty"`
 }
 
 // Action 预置操作。
@@ -421,7 +423,6 @@ type Plan struct {
 	Step     *model.Step
 	Res      *render.Resolver
 	Root     bool // 服务器用户为 root，不需要 sudo
-	Keep     []string
 	cmds     []Cmd
 	planErrs []string
 }
@@ -446,8 +447,8 @@ func (p *Plan) Sudo() string {
 }
 
 // Commands 返回操作将执行的命令列表。
-func Commands(a *Action, v *Values, step *model.Step, res *render.Resolver, keep []string) []Cmd {
-	p := &Plan{V: v, Step: step, Res: res, Keep: keep}
+func Commands(a *Action, v *Values, step *model.Step, res *render.Resolver) []Cmd {
+	p := &Plan{V: v, Step: step, Res: res}
 	if srv := res.Server(); srv != nil && srv.User == "root" {
 		p.Root = true
 	}

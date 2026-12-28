@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -486,10 +487,14 @@ func TestLegacyMigration(t *testing.T) {
 	now := time.Now()
 	old := &model.Pipeline{
 		ID: "p_old", Name: "旧流程", Enabled: true, CreatedAt: now, UpdatedAt: now,
-		Target: model.Target{Host: "10.1.1.1", Port: 2222, User: "deploy", KeyRef: "k1", AppDir: "/var/www/a", ServiceName: "a.service"},
+		Target: model.Target{Host: "10.1.1.1", Port: 2222, User: "deploy", KeyRef: "k1", AppDir: "/var/www/a", ServiceName: "a.service", Keep: "appsettings.json"},
+		// 已有名为 appdir 的变量（不区分大小写）：迁移出的应用目录变量改名为 AppDir2
+		Variables: []model.Variable{{Name: "appdir", Value: "x", Source: model.SourcePlain}},
 		Steps: []model.Step{
-			{ID: "s1", Name: "远程", Type: "ssh", Enabled: true, Command: "uptime", RemoteTimeout: true},
-			{ID: "s2", Name: "上传", Type: "scp", Enabled: true, LocalPath: "/tmp/a", RemotePath: "/tmp/b"},
+			{ID: "s1", Name: "远程", Type: "ssh", Enabled: true, Command: "cd {{ Target.AppDir|raw }} && uptime", RemoteTimeout: true},
+			{ID: "s2", Name: "上传", Type: "scp", Enabled: true, LocalPath: "/tmp/a", RemotePath: "{{Target.AppDir}}/b"},
+			{ID: "s3", Name: "解压", Action: "remote.extract", Enabled: true, Params: map[string]string{"package": "/tmp/p.tgz", "stage": "/tmp/s"}},
+			{ID: "s4", Name: "覆盖", Action: "remote.deploy", Enabled: true, Params: map[string]string{"stage": "/tmp/s", "appDir": "{{Target.AppDir}}"}},
 		},
 	}
 	if err := st.SavePipeline(old); err != nil {
@@ -509,6 +514,27 @@ func TestLegacyMigration(t *testing.T) {
 	if p.Target.ServerID == "" || p.Target.Host != "" || p.Steps[0].Action != model.ActionCustomRemote || p.Steps[1].Action != model.ActionUpload {
 		t.Fatalf("pipeline not migrated: %+v", p)
 	}
+	// 1.0.3 及以前流程级的应用目录、服务名、保留文件：变为流程变量和步骤参数，引用随之改名
+	vars := map[string]string{}
+	for _, v := range p.Variables {
+		vars[v.Name] = v.Value
+	}
+	if p.Target.AppDir != "" || p.Target.ServiceName != "" || p.Target.Keep != "" || vars["AppDir2"] != "/var/www/a" || vars["ServiceName"] != "a.service" || vars["appdir"] != "x" {
+		t.Fatalf("target not migrated: %+v %v", p.Target, vars)
+	}
+	if got := []string{p.Steps[0].Params["command"], p.Steps[1].Params["remote"], p.Steps[2].Params["keep"], p.Steps[3].Params["appDir"], p.Steps[3].Params["service"]}; !reflect.DeepEqual(got,
+		[]string{"cd {{AppDir2|raw}} && uptime", "{{AppDir2}}/b", "appsettings.json", "{{AppDir2}}", "{{ServiceName}}"}) {
+		t.Fatalf("references not migrated: %q", got)
+	}
+	again := p.Clone()
+	again.Normalize()
+	if a, b := jsonOf(t, again), jsonOf(t, p); a != b {
+		t.Fatalf("migration should be idempotent:\n%s\n%s", a, b)
+	}
+	// 迁移后的流程在接口中不再带有旧字段
+	if rec := f.do("GET", "/api/pipelines/p_old", nil, nil); !strings.Contains(rec.Body.String(), `"target":{"serverId":"`+p.Target.ServerID+`"}`) || strings.Contains(rec.Body.String(), "Target.AppDir") {
+		t.Fatalf("api still returns legacy target: %s", rec.Body.String())
+	}
 	srv, err := st.GetServer(p.Target.ServerID)
 	if err != nil || srv.Host != "10.1.1.1" || srv.Port != 2222 || srv.AuthType != model.AuthKey || srv.KeyPath != keyFile {
 		t.Fatalf("server %+v %v", srv, err)
@@ -516,6 +542,15 @@ func TestLegacyMigration(t *testing.T) {
 	if creds := f.srv.Settings().Credentials; len(creds) != 1 || creds[0].Name != "svn" {
 		t.Fatalf("credentials %+v", creds)
 	}
+}
+
+func jsonOf(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func TestStaticFallbackWithoutBuild(t *testing.T) {

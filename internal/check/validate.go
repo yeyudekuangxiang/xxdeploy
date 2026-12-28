@@ -125,11 +125,6 @@ func validatePipeline(c *collector, p *model.Pipeline, s model.Settings, r *rend
 	if len(p.Steps) == 0 {
 		c.err("", "steps", "流程至少需要一个步骤")
 	}
-	for _, k := range p.Target.KeepList() {
-		if strings.HasPrefix(k, "/") || strings.Contains(k, "..") {
-			c.err("", "target.keep", "保留文件规则 %q 应为应用目录内的相对路径", k)
-		}
-	}
 	seen := map[string]bool{}
 	for _, v := range p.Variables {
 		field := "variables." + v.Name

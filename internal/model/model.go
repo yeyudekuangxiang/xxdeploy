@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -215,13 +216,14 @@ func (p *Pipeline) Repo(id string) *Repository {
 	return nil
 }
 
-// Target 流程的部署目标：引用的服务器与应用配置。
+// Target 流程的目标服务器。应用目录、服务名、保留文件在各步骤的参数中设置。
 type Target struct {
-	ServerID    string `json:"serverId"`
-	AppDir      string `json:"appDir"`
-	ServiceName string `json:"serviceName"`
-	// Keep 目标机上需要保留、不被覆盖的文件（每行一个，支持通配符）。
-	Keep string `json:"keep"`
+	ServerID string `json:"serverId"`
+
+	// 旧版字段（1.0.3 及以前在流程中配置），读取时由 migrateTarget 移到流程变量和步骤参数。
+	AppDir      string `json:"appDir,omitempty"`
+	ServiceName string `json:"serviceName,omitempty"`
+	Keep        string `json:"keep,omitempty"`
 
 	// 旧版字段（v0.1 直接在流程中配置主机），读取后迁移到服务器管理。
 	Host   string `json:"host,omitempty"`
@@ -229,9 +231,6 @@ type Target struct {
 	User   string `json:"user,omitempty"`
 	KeyRef string `json:"keyRef,omitempty"`
 }
-
-// KeepList 返回保留文件模式列表。
-func (t *Target) KeepList() []string { return Lines(t.Keep) }
 
 // Variable 流程变量。
 type Variable struct {
@@ -380,6 +379,110 @@ func (p *Pipeline) Normalize() {
 			s.Params = map[string]string{}
 		}
 	}
+	p.migrateTarget()
+}
+
+// legacyTargetRef 1.0.3 及以前的内置变量 {{Target.AppDir}}、{{Target.ServiceName}}（可带过滤器，如 {{Target.AppDir|raw}}）。
+var legacyTargetRef = regexp.MustCompile(`\{\{\s*Target\.(AppDir|ServiceName)\s*(?:\|\s*([A-Za-z]+)\s*)?\}\}`)
+
+// plainRef 整个值只是一个变量引用，如 {{AppDir}}。
+var plainRef = regexp.MustCompile(`^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$`)
+
+// migrateTarget 把 1.0.3 及以前流程级的应用目录、服务名、保留文件移到流程变量和步骤参数（1.0.4 起在步骤中设置）：
+//   - 应用目录、服务名改为流程变量 AppDir、ServiceName（重名时加序号），{{Target.AppDir}} 等引用改为引用这些变量。
+//     只改变量名、不把值直接写进步骤：远程命令中的变量会按 shell 规则转义，本地命令的参数先切分再替换变量，
+//     直接写入值可能改变命令的含义（例如值中含有空格）；
+//   - 保留文件写入「解压到暂存目录」步骤；「覆盖到应用目录」原来检查流程中的服务是否已停止，改为检查本步骤的服务名。
+//
+// 结果与原来完全相同；没有旧字段、也没有旧引用时什么都不做，可以重复调用。
+func (p *Pipeline) migrateTarget() {
+	t := &p.Target
+	used := map[string]bool{}
+	scan := func(s string) {
+		for _, m := range legacyTargetRef.FindAllStringSubmatch(s, -1) {
+			used[m[1]] = true
+		}
+	}
+	for _, s := range p.Steps {
+		for _, v := range s.Params {
+			scan(v)
+		}
+	}
+	for _, v := range p.Variables {
+		scan(v.Value)
+	}
+	scan(t.AppDir)
+	scan(t.ServiceName)
+	if t.AppDir == "" && t.ServiceName == "" && strings.TrimSpace(t.Keep) == "" && len(used) == 0 {
+		return
+	}
+
+	taken := map[string]bool{}
+	for _, v := range p.Variables {
+		taken[strings.ToLower(v.Name)] = true
+	}
+	for _, s := range p.Steps {
+		if s.Output != "" {
+			taken[strings.ToLower(s.Output)] = true
+		}
+	}
+	// 每个旧字段对应的变量名：字段值本身就是对某个变量的引用时直接用那个变量，否则新建变量
+	names := map[string]string{}
+	var added []Variable
+	for _, f := range []struct{ field, value, desc string }{
+		{"AppDir", t.AppDir, "应用目录（由流程中原来的「应用目录」迁移而来）"},
+		{"ServiceName", t.ServiceName, "服务名（由流程中原来的「服务名」迁移而来）"},
+	} {
+		if f.value == "" && !used[f.field] {
+			continue
+		}
+		if m := plainRef.FindStringSubmatch(f.value); m != nil && taken[strings.ToLower(m[1])] {
+			names[f.field] = m[1]
+			continue
+		}
+		name := f.field
+		for n := 2; taken[strings.ToLower(name)]; n++ {
+			name = fmt.Sprintf("%s%d", f.field, n)
+		}
+		taken[strings.ToLower(name)] = true
+		names[f.field] = name
+		added = append(added, Variable{Name: name, Value: f.value, Source: SourcePlain, Description: f.desc})
+	}
+	rename := func(s string) string {
+		return legacyTargetRef.ReplaceAllStringFunc(s, func(ref string) string {
+			m := legacyTargetRef.FindStringSubmatch(ref)
+			if m[2] != "" {
+				return "{{" + names[m[1]] + "|" + m[2] + "}}"
+			}
+			return "{{" + names[m[1]] + "}}"
+		})
+	}
+	for i := range added {
+		added[i].Value = rename(added[i].Value)
+	}
+	for i := range p.Variables {
+		if v := &p.Variables[i]; v.Source == SourcePlain {
+			v.Value = rename(v.Value)
+		}
+	}
+	for i := range p.Steps {
+		s := &p.Steps[i]
+		for k, v := range s.Params {
+			s.Params[k] = rename(v)
+		}
+		switch s.Action {
+		case "remote.extract":
+			if strings.TrimSpace(s.Params["keep"]) == "" && strings.TrimSpace(t.Keep) != "" {
+				s.Params["keep"] = t.Keep
+			}
+		case "remote.deploy":
+			if strings.TrimSpace(s.Params["service"]) == "" && t.ServiceName != "" {
+				s.Params["service"] = "{{" + names["ServiceName"] + "}}"
+			}
+		}
+	}
+	p.Variables = append(p.Variables, added...)
+	t.AppDir, t.ServiceName, t.Keep = "", "", ""
 }
 
 // Clone 深拷贝流程。

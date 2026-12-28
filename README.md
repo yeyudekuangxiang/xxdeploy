@@ -123,7 +123,7 @@ wails3 task run                # 构建并运行当前平台的桌面版（Windo
    - SSH 私钥（Git）：`git@...` 或 `ssh://` 地址使用指定的私钥文件。
 
    点击 **测试连接**：SVN 显示最新版本，Git 显示分支和标签。页面顶部会提示本机是否安装了 svn、git。
-3. **发布流程 → 新建流程 → 从模板：Linux .NET 发布（SVN / Git）**：选择服务器，在第 1 步「拉取代码」中选择代码仓库（只有一个时自动选上），再按需修改 `AppName`、应用目录、服务名、保留文件（覆盖时不动的文件，默认 `appsettings.Production.json`）。不需要填写任何本机目录。
+3. **发布流程 → 新建流程 → 从模板：Linux .NET 发布（SVN / Git）**：选择服务器，在第 1 步「拉取代码」中选择代码仓库（只有一个时自动选上），再按需修改变量 `AppName`、`AppDir`（应用目录，默认 `/var/www/{{AppName}}`）、`ServiceName`（服务名，默认 `{{AppName}}.service`），以及「解压到暂存目录」中的保留文件（覆盖时不动的文件，默认 `appsettings.Production.json`）。不需要填写任何本机目录。
 4. 需要调整步骤时，点 **添加步骤**，先选工具再选操作（如“dotnet / 发布”），填写参数：
    - 源码目录、打包目录、本地文件等参数是下拉框，列出前面步骤产生的变量（`WorkProject`、`PublishDir`、`PackageFile`……），新建时自动选上最近的一个；
    - 「dotnet 发布」的项目文件写相对路径或留空自动查找（选唯一的 Web 应用）；拉取过一次代码后可以直接从仓库中的项目里选择；
@@ -191,7 +191,8 @@ wails3 task run                # 构建并运行当前平台的桌面版（Windo
 
 ### 变量
 
-- 在参数中写 `{{名称}}`，变量值可以引用其他变量。内置变量：`WorkDir`（本次执行的工作目录）、`ExecutionId`、`ExecutionTime`、`PipelineName`、`Target.Name`、`Target.Host`、`Target.Port`、`Target.User`（来自所选服务器）、`Target.AppDir`、`Target.ServiceName`。
+- 在参数中写 `{{名称}}`，变量值可以引用其他变量。内置变量：`WorkDir`（本次执行的工作目录）、`ExecutionId`、`ExecutionTime`、`PipelineName`、`Target.Name`、`Target.Host`、`Target.Port`、`Target.User`（来自所选服务器）。
+- 应用目录、服务名、保留文件是步骤的参数，流程上只选择服务器。几个步骤用同一个值时引用流程变量（模板中为 `AppDir`、`ServiceName`），改一处即可；新建「停止服务」等步骤时，服务名和应用目录沿用前面步骤中的值。
 - 步骤产生的变量：拉取代码 `WorkProject`、dotnet 发布 `PublishDir`、打包 `PackageFile`、上传 `RemotePackage`、解压 `RemoteStageDir`。同一个变量在每次执行中解析为该次执行自己的路径。校验会检查引用它的步骤是否排在产生它的步骤后面、产生它的步骤是否被禁用。
 - 远程命令中的变量自动做 shell 转义；需要原样插入时写 `{{名称|raw}}`。本地命令不经过 shell，参数先切分再替换变量。
 - 敏感变量（如 SVN 密码）只能来自环境变量或设置页的密文凭据，在页面、日志文件和下载内容中显示为 `***`。环境变量需在启动 xxdeploy 之前设置。
@@ -225,11 +226,12 @@ deploy ALL=(root) NOPASSWD: /usr/bin/systemctl stop myapp.service, \
 
 ## 从 1.0.x 升级
 
-直接用新版本打开原数据目录即可，没有数据迁移。
+直接用新版本打开原数据目录即可，旧格式的流程在读取时自动转换。
 
 - 已有服务器的 sudo 方式都是「免密」，与原来相同；需要时在「服务器」页面改为使用登录密码或填写 sudo 密码。
 - 已有的远程命令步骤保持独立 SSH 会话，行为不变；新建的远程命令默认使用共享会话。
 - 从 1.0.2 及以前升级到 1.0.3：已有的预置远程步骤（上传、停止服务等）改为使用本次发布的共享连接，不再每步登录；需要单独登录的步骤在步骤设置中勾选「独立 SSH 会话」。
+- 从 1.0.3 及以前升级到 1.0.4：流程「部署目标」中的应用目录、服务名、保留文件移到步骤里，打开时自动转换，执行的命令与原来相同：应用目录、服务名变为流程变量 `AppDir`、`ServiceName`（步骤中的 `{{Target.AppDir}}`、`{{Target.ServiceName}}` 改为引用它们），保留文件写入「解压到暂存目录」，「覆盖并列出变化」检查的服务填为 `{{ServiceName}}`。保存过的流程再用 1.0.3 打开时，保留文件和覆盖前的服务检查不起作用。
 - 预检现在也检查自定义远程命令里用到的命令和 sudo。
 
 ## 从 v0.4 升级

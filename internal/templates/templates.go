@@ -63,20 +63,27 @@ func LinuxDotnetGit() *model.Pipeline { return linuxDotnet("git.checkout") }
 // linuxDotnet 各步骤之间通过步骤产生的变量衔接：
 // 拉取代码 → WorkProject → dotnet 发布 → PublishDir → 打包 → PackageFile → 上传 → RemotePackage → 解压 → RemoteStageDir。
 // 本机的目录都在本次执行的工作目录下，每次执行独立，不需要配置。
+// 应用目录、服务名是步骤的参数；它们在多个步骤中相同，所以引用流程变量 AppDir、ServiceName，改一处即可，也可以在某一步改成别的值。
 func linuxDotnet(checkout string) *model.Pipeline {
+	appDir := func(s *model.Step) { s.Params["appDir"] = "{{AppDir}}" }
+	service := func(s *model.Step) { s.Params["service"] = "{{ServiceName}}" }
 	steps := []model.Step{
 		step("checkout", checkout, nil),
 		step("dotnet-publish", "dotnet.publish", func(s *model.Step) { s.Params["source"] = "{{WorkProject}}" }),
 		step("package", "package.targz", func(s *model.Step) { s.Params["exclude"] = "*.pdb" }),
 		step("upload", model.ActionUpload, nil),
-		step("extract", "remote.extract", nil),
-		step("preview", "remote.preview", nil),
-		step("backup", "remote.backup", nil),
-		step("stop", "service.stop", nil),
-		step("overwrite", "remote.deploy", func(s *model.Step) { s.Requires = []string{"backup", "stop"} }),
-		step("start", "service.start", nil),
-		step("status", "service.status", nil),
-		step("logs", "service.logs", nil),
+		step("extract", "remote.extract", func(s *model.Step) { s.Params["keep"] = "appsettings.Production.json" }),
+		step("preview", "remote.preview", appDir),
+		step("backup", "remote.backup", appDir),
+		step("stop", "service.stop", service),
+		step("overwrite", "remote.deploy", func(s *model.Step) {
+			appDir(s)
+			service(s)
+			s.Requires = []string{"backup", "stop"}
+		}),
+		step("start", "service.start", service),
+		step("status", "service.status", service),
+		step("logs", "service.logs", service),
 		step("health", "health.http", func(s *model.Step) {
 			s.Enabled = false
 			s.Description = "应用提供健康检查接口时启用，并把检查地址改成实际地址。"
@@ -86,13 +93,10 @@ func linuxDotnet(checkout string) *model.Pipeline {
 		Name:        "myapp Linux 发布",
 		Description: "Linux .NET Web 应用发布（模板）",
 		Enabled:     true,
-		Target: model.Target{
-			AppDir:      "/var/www/{{AppName}}",
-			ServiceName: "{{AppName}}.service",
-			Keep:        "appsettings.Production.json",
-		},
 		Variables: []model.Variable{
 			plain("AppName", "myapp", "应用名，用于应用目录、服务名和备份目录名"),
+			plain("AppDir", "/var/www/{{AppName}}", "服务器上的应用目录（预览覆盖、备份、覆盖三步使用）"),
+			plain("ServiceName", "{{AppName}}.service", "systemd 服务名（停止、启动、检查状态、查看日志，以及覆盖前的检查使用）"),
 			plain("RemoteTmpDir", "/tmp/{{AppName}}-upgrade", "服务器上的临时目录（上传的包与暂存目录放在这里）"),
 		},
 		Steps: steps,

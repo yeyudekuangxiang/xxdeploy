@@ -159,24 +159,33 @@ func TestOutputVariables(t *testing.T) {
 func TestValidationRules(t *testing.T) {
 	p := &model.Pipeline{
 		Name:   "x",
-		Target: model.Target{ServerID: app01.ID, AppDir: "", ServiceName: "svc", Keep: "/etc/passwd"},
+		Target: model.Target{ServerID: app01.ID},
 		Variables: []model.Variable{
 			{Name: "Pwd", Value: "plaintext", Source: model.SourcePlain, Secret: true},
 			{Name: "1bad", Value: "x"},
 			{Name: "Target", Value: "x"},
+			{Name: "Empty", Value: "", Source: model.SourcePlain},
 		},
 	}
 	deploy := actions.NewStep("remote.deploy")
 	deploy.ID = "a"
 	deploy.Requires = []string{"b"}
+	deploy.Params["appDir"] = "{{Empty}}"
 	stop := actions.NewStep("service.stop")
 	stop.ID = "b"
 	stop.Confirm = false
+	stop.Params["service"] = "svc"
 	custom := actions.NewStep(model.ActionCustomRemote)
 	custom.ID = "c"
 	custom.Params["command"] = "rm -rf /var"
 	unknown := model.Step{ID: "d", Name: "未知", Action: "nope.x", Enabled: true}
-	p.Steps = []model.Step{deploy, stop, custom, unknown}
+	extract := actions.NewStep("remote.extract")
+	extract.ID = "e"
+	extract.Params = map[string]string{"package": "/tmp/p.tgz", "stage": "/var/www/myapp/tmp", "keep": "/etc/passwd"}
+	preview := actions.NewStep("remote.preview")
+	preview.ID = "f"
+	preview.Params = map[string]string{"stage": "/tmp/stage", "appDir": "/var/www/myapp"}
+	p.Steps = []model.Step{deploy, stop, custom, unknown, extract, preview}
 	p.Normalize()
 	issues := Validate(p, model.Settings{}, Options{LookupEnv: noEnv, Server: app01})
 	for _, want := range []struct{ level, msg string }{
@@ -184,7 +193,9 @@ func TestValidationRules(t *testing.T) {
 		{"error", "变量名 \"1bad\" 不合法"},
 		{"error", "与内置变量冲突"},
 		{"error", "保留文件规则"},
+		{"error", "也不能与应用目录 /var/www/myapp 互相包含"},
 		{"error", "引用的变量为空"},
+		{"warning", "没有填写检查的服务"},
 		{"error", "排在它后面"},
 		{"error", "危险删除"},
 		{"error", "操作 \"nope.x\" 不存在"},
@@ -196,7 +207,7 @@ func TestValidationRules(t *testing.T) {
 	}
 	// 有远程步骤但没有选择服务器
 	p2 := &model.Pipeline{Name: "y", Steps: []model.Step{actions.NewStep("service.status")}}
-	p2.Target.ServiceName = "svc"
+	p2.Steps[0].Params["service"] = "svc"
 	p2.Normalize()
 	if !hasIssue(Validate(p2, model.Settings{}, Options{LookupEnv: noEnv}), "error", "请选择目标服务器") {
 		t.Error("expected missing server error")

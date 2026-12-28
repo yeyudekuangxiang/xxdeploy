@@ -10,8 +10,8 @@ import (
 	"xxdeploy/internal/model"
 )
 
-var serviceParam = Param{Key: "service", Label: "服务名", Type: TText, Default: "{{Target.ServiceName}}", Required: true,
-	Help: "systemd 服务单元名，默认使用流程中配置的服务名"}
+var serviceParam = Param{Key: "service", Label: "服务名", Type: TText, Required: true, Inherit: true, Placeholder: "如 myapp.service",
+	Help: "systemd 服务单元名。新建步骤时沿用前面步骤中的服务名"}
 
 func checkServiceName(c *Check) {
 	if s := c.V.Get("service"); s != "" && strings.ContainsAny(s, " \t;&|$`'\"\\") {
@@ -32,7 +32,7 @@ func journalTail(x *Env, svc Pair, n int) {
 }
 
 func unitNotFound(svc string) Result {
-	return Failed("服务 %s 不存在：systemd 中没有找到该单元，请检查流程中配置的服务名", svc)
+	return Failed("服务 %s 不存在：systemd 中没有找到该单元，请检查步骤中的服务名", svc)
 }
 
 // ---------- 停止服务 ----------

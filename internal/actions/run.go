@@ -46,7 +46,6 @@ type Env struct {
 	Log        Logger
 	Target     *Target
 	Repo       *RepoTarget // 选择了代码仓库的步骤（拉取代码）
-	Keep       []string
 	ExecID     string
 	ExecTime   time.Time
 	SetVersion func(string)

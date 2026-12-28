@@ -153,7 +153,12 @@ func TestMatchKeep(t *testing.T) {
 }
 
 func testResolver(vars ...model.Variable) *render.Resolver {
-	p := &model.Pipeline{Name: "t", Variables: vars, Target: model.Target{AppDir: "/var/www/myapp", ServiceName: "myapp.service"}}
+	vars = append(vars,
+		model.Variable{Name: "AppDir", Value: "/var/www/myapp", Source: model.SourcePlain},
+		model.Variable{Name: "ServiceName", Value: "myapp.service", Source: model.SourcePlain})
+	p := &model.Pipeline{Name: "t", Variables: vars, Steps: []model.Step{
+		{ID: "pv", Name: "预览覆盖", Action: "remote.preview", Enabled: true, Params: map[string]string{"stage": "/tmp/s", "appDir": "{{AppDir}}"}},
+	}}
 	return render.NewResolver(p, render.Env{
 		ExecutionID: "20250101-000000-abcd", ExecTime: time.Date(2025, 1, 1, 8, 0, 0, 0, time.Local),
 		Server:    &model.Server{Name: "app01", Host: "10.0.0.10", Port: 22, User: "deploy"},
@@ -258,7 +263,9 @@ func TestValidateParams(t *testing.T) {
 	check("upload.file", map[string]string{"local": "/tmp/a.tgz", "remote": "tmp/a.tgz"}, "必须是目标服务器上的绝对路径")
 	check("dotnet.publish", map[string]string{"project": "/src/a.csproj", "configuration": "Release", "runtime": "", "selfContained": "true", "output": "/tmp/xx/out", "clean": "true"}, "必须指定目标运行时")
 	check("dotnet.publish", map[string]string{"project": "/src/a.csproj", "configuration": "Release", "runtime": "linux-x64", "selfContained": "false", "output": "/", "clean": "true"}, "不能在发布前清空")
-	check("remote.extract", map[string]string{"package": "/tmp/p.tgz", "stage": "/var/www/myapp/stage"}, "不能与应用目录互相包含")
+	// 暂存目录与流程中其他步骤（这里是预览覆盖）的应用目录重叠
+	check("remote.extract", map[string]string{"package": "/tmp/p.tgz", "stage": "/var/www/myapp/stage"}, "也不能与应用目录 /var/www/myapp 互相包含")
+	check("remote.extract", map[string]string{"package": "/tmp/p.tgz", "stage": "/tmp/myapp-upgrade/stage", "keep": "logs/\n../etc"}, "保留文件规则 \"../etc\"")
 	check("remote.extract", map[string]string{"package": "/tmp/p.tgz", "stage": "/tmp"}, "不能是一级目录")
 	check("service.stop", map[string]string{"service": "myapp.service; rm -rf /", "wait": "30"}, "非法字符")
 	check("service.stop", map[string]string{"service": "myapp.service", "wait": "abc"}, "应为整数")
@@ -280,7 +287,7 @@ func TestPlanCommands(t *testing.T) {
 			t.Fatalf("%s: %v", id, err)
 		}
 		var lines []string
-		for _, c := range Commands(a, v, &step, res, []string{"appsettings.Production.json"}) {
+		for _, c := range Commands(a, v, &step, res) {
 			lines = append(lines, c.Where+": "+c.Cmd)
 		}
 		return strings.Join(lines, "\n")
@@ -293,24 +300,27 @@ func TestPlanCommands(t *testing.T) {
 	if got != "local: dotnet publish /src/MyApp.csproj -c Release -r linux-x64 --self-contained false -o /tmp/out -p:Version=1.2.3 '-p:Company=A B'" {
 		t.Fatal(got)
 	}
-	got = cmds("remote.deploy", map[string]string{"stage": "/tmp/myapp-upgrade/stage", "appDir": "{{Target.AppDir}}"})
+	got = cmds("remote.deploy", map[string]string{"stage": "/tmp/myapp-upgrade/stage", "appDir": "{{AppDir}}"})
 	if !strings.Contains(got, "remote: sudo -n rsync -a --checksum --itemize-changes /tmp/myapp-upgrade/stage/ /var/www/myapp/") {
 		t.Fatal(got)
 	}
-	got = cmds("service.stop", map[string]string{"service": "{{Target.ServiceName}}"})
+	got = cmds("service.stop", map[string]string{"service": "{{ServiceName}}"})
 	if !strings.HasPrefix(got, "remote: sudo -n systemctl stop myapp.service") {
 		t.Fatal(got)
 	}
-	got = cmds("remote.extract", map[string]string{"package": "/tmp/p.tgz", "stage": "/tmp/myapp-upgrade/stage"})
-	if !strings.Contains(got, "-name appsettings.Production.json") {
+	got = cmds("remote.extract", map[string]string{"package": "/tmp/p.tgz", "stage": "/tmp/myapp-upgrade/stage", "keep": "appsettings.Production.json\nlogs/"})
+	if !strings.Contains(got, "-name appsettings.Production.json -o -name logs") {
 		t.Fatal(got)
+	}
+	if got = cmds("remote.extract", map[string]string{"package": "/tmp/p.tgz", "stage": "/tmp/myapp-upgrade/stage"}); strings.Contains(got, "-prune") {
+		t.Fatal("no keep files, no prune:", got)
 	}
 	// 每个操作的默认参数都能生成命令
 	for _, tool := range Tools() {
 		for _, a := range tool.Actions {
 			step := NewStep(a.ID)
 			v, _ := Resolve(a, &step, res)
-			if a.plan != nil && len(Commands(a, v, &step, res, nil)) == 0 {
+			if a.plan != nil && len(Commands(a, v, &step, res)) == 0 {
 				t.Errorf("%s: no commands", a.ID)
 			}
 			if a.run == nil {

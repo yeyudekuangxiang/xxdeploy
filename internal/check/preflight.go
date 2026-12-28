@@ -39,17 +39,6 @@ type DryRunItem struct {
 	Error       string        `json:"error"`
 }
 
-// KeepPatterns 解析流程的保留文件规则。
-func KeepPatterns(p *model.Pipeline, r *render.Resolver) []string {
-	var out []string
-	for _, k := range p.Target.KeepList() {
-		if real, _, err := r.Expand(k, render.ModeRaw); err == nil && strings.TrimSpace(real) != "" {
-			out = append(out, strings.TrimSpace(real))
-		}
-	}
-	return out
-}
-
 // DryRun 解析所有步骤的命令（使用占位的执行 ID）。
 func DryRun(p *model.Pipeline, s model.Settings, lookupEnv func(string) (string, bool), srv *model.Server) []DryRunItem {
 	now := time.Now()
@@ -64,7 +53,6 @@ func DryRunFor(p *model.Pipeline, s model.Settings, lookupEnv func(string) (stri
 // DryRunIn 与 DryRunFor 相同，并指定本次执行的工作目录（执行详情页使用执行记录中的目录）。
 func DryRunIn(p *model.Pipeline, s model.Settings, lookupEnv func(string) (string, bool), srv *model.Server, execID string, execTime time.Time, workDir string) []DryRunItem {
 	r := actions.NewResolver(p, render.Env{Settings: s, ExecutionID: execID, ExecTime: execTime, LookupEnv: lookupEnv, Server: srv, WorkDir: workDir})
-	keep := KeepPatterns(p, r)
 	location := "（未选择服务器）"
 	if srv != nil {
 		location = srv.Label()
@@ -90,7 +78,7 @@ func DryRunIn(p *model.Pipeline, s model.Settings, lookupEnv func(string) (strin
 		if err != nil {
 			item.Error = err.Error()
 		}
-		item.Commands = actions.Commands(a, v, st, r, keep)
+		item.Commands = actions.Commands(a, v, st, r)
 		out = append(out, item)
 	}
 	return out
@@ -469,9 +457,25 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 	fp, _, _ := c.HostKey()
 	add("SSH 连接 "+srv.Label(), "ok", "%s，耗时 %dms，主机指纹 %s", authText(srv.AuthType), time.Since(start).Milliseconds(), fp)
 
-	// 4. 一次性探测远程环境
-	appDir, _, _ := r.Lookup("Target.AppDir")
-	svc, _, _ := r.Lookup("Target.ServiceName")
+	// 4. 一次性探测远程环境。应用目录、服务名取自各步骤的参数，可能不止一个
+	appDirs := actions.AppDirs(r)
+	var svcs []string // 停止、启动、检查状态的服务，以及覆盖前要确认已停止的服务
+	seenSvc := map[string]bool{}
+	for _, sv := range steps {
+		switch sv.act.ID {
+		case "service.stop", "service.start", "service.status":
+		case "remote.deploy":
+			if !sv.v.Bool("requireStopped") {
+				continue
+			}
+		default:
+			continue
+		}
+		if n := sv.v.Get("service"); n != "" && !seenSvc[n] {
+			seenSvc[n] = true
+			svcs = append(svcs, n)
+		}
+	}
 	tmpDir := "/tmp"
 	for _, sv := range steps {
 		if sv.act.ID == model.ActionUpload && strings.HasPrefix(sv.v.Get("remote"), "/") {
@@ -504,13 +508,13 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 			fmt.Fprintf(&sb, `[ -d %s ] && echo "__UWD__ %d yes" || echo "__UWD__ %d no"; `, render.Quote(sv.v.Get("workDir")), i, i)
 		}
 	}
-	if appDir != "" {
-		sb.WriteString(`[ -d ` + render.Quote(appDir) + ` ] && echo "__APPDIR__ yes" || echo "__APPDIR__ no"; `)
-		sb.WriteString(`echo "__DFAPP__ $(df -Pk "$(existing ` + render.Quote(appDir) + `)" 2>/dev/null | tail -n 1)"; `)
+	for i, d := range appDirs {
+		fmt.Fprintf(&sb, `[ -d %s ] && echo "__APPDIR__ %d yes" || echo "__APPDIR__ %d no"; `, render.Quote(d), i, i)
+		fmt.Fprintf(&sb, `echo "__DFAPP__ %d $(df -Pk "$(existing %s)" 2>/dev/null | tail -n 1)"; `, i, render.Quote(d))
 	}
 	sb.WriteString(`echo "__DFTMP__ $(df -Pk "$(existing ` + render.Quote(tmpDir) + `)" 2>/dev/null | tail -n 1)"; `)
-	if svc != "" {
-		sb.WriteString(`echo "__UNIT__ $(systemctl show -p LoadState --value ` + render.Quote(svc) + ` 2>/dev/null)"; `)
+	for i, n := range svcs {
+		fmt.Fprintf(&sb, `echo "__UNIT__ %d $(systemctl show -p LoadState --value %s 2>/dev/null)"; `, i, render.Quote(n))
 	}
 	sb.WriteString(`dotnet --list-runtimes 2>/dev/null | sed 's/^/__RT__ /'`)
 	probeOut, probeErr, _, err := runRemote(ctx, c, sb.String())
@@ -648,26 +652,52 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 		}
 	}
 
-	// 应用目录、服务、磁盘
-	if appDir != "" {
-		if first(m, "APPDIR") == "yes" {
-			add("应用目录", "ok", "%s 已存在", appDir)
+	// 应用目录、服务、磁盘。只有一个时用原来的名称，多个时在名称后注明是哪一个
+	byIndex := func(key string) map[int]string {
+		out := map[int]string{}
+		for _, l := range m[key] {
+			n, rest, _ := strings.Cut(l, " ")
+			if i, err := strconv.Atoi(n); err == nil {
+				out[i] = strings.TrimSpace(rest)
+			}
+		}
+		return out
+	}
+	named := func(base string, count int, which string) string {
+		if count > 1 {
+			return base + "：" + which
+		}
+		return base
+	}
+	// subject 名称里已经写明是哪一个时，说明中不再重复
+	subject := func(count int, which string) string {
+		if count > 1 {
+			return ""
+		}
+		return which + " "
+	}
+	appState, appDisk, units := byIndex("APPDIR"), byIndex("DFAPP"), byIndex("UNIT")
+	for i, d := range appDirs {
+		name, who := named("应用目录", len(appDirs), d), subject(len(appDirs), d)
+		if appState[i] == "yes" {
+			add(name, "ok", "%s已存在", who)
 		} else {
-			add("应用目录", "warn", "%s 还不存在：首次部署时由覆盖步骤创建（上级目录需要存在）", appDir)
+			add(name, "warn", "%s还不存在：首次部署时由覆盖步骤创建（上级目录需要存在）", who)
 		}
 	}
-	if svc != "" && (uses["service.stop"] || uses["service.start"] || uses["service.status"]) {
-		switch st := first(m, "UNIT"); st {
+	for i, n := range svcs {
+		name, who := named("服务单元", len(svcs), n), subject(len(svcs), n)
+		switch st := units[i]; st {
 		case "loaded":
-			add("服务单元", "ok", "%s 已注册", svc)
+			add(name, "ok", "%s已注册", who)
 		case "":
-			add("服务单元", "warn", "无法读取 %s 的状态", svc)
+			add(name, "warn", "无法读取 %s 的状态", n)
 		default:
-			add("服务单元", "fail", "systemd 中没有 %s（%s）：请先在目标机上创建服务单元", svc, st)
+			add(name, "fail", "systemd 中没有 %s（%s）：请先在目标机上创建服务单元", n, st)
 		}
 	}
-	for _, d := range []struct{ key, name string }{{"DFAPP", "应用目录所在磁盘"}, {"DFTMP", "临时目录所在磁盘"}} {
-		f := strings.Fields(first(m, d.key))
+	disk := func(name, line string) {
+		f := strings.Fields(line)
 		if len(f) >= 6 {
 			if avail, err := strconv.ParseInt(f[3], 10, 64); err == nil {
 				free := avail * 1024
@@ -675,10 +705,19 @@ func Preflight(ctx context.Context, p *model.Pipeline, s model.Settings, lookupE
 				if free < 500<<20 {
 					st = "warn"
 				}
-				add(d.name, st, "%s 剩余 %s（%s 已用）", f[5], actions.HumanSize(free), f[4])
+				add(name, st, "%s 剩余 %s（%s 已用）", f[5], actions.HumanSize(free), f[4])
 			}
 		}
 	}
+	seenMount := map[string]bool{}
+	for i, d := range appDirs {
+		// 多个应用目录在同一块磁盘上时只列一次
+		if f := strings.Fields(appDisk[i]); len(f) >= 6 && !seenMount[f[5]] {
+			seenMount[f[5]] = true
+			disk(named("应用目录所在磁盘", len(appDirs), d), appDisk[i])
+		}
+	}
+	disk("临时目录所在磁盘", first(m, "DFTMP"))
 
 	// .NET 运行时
 	for _, sv := range steps {

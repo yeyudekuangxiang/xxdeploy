@@ -122,11 +122,9 @@ export interface ToolInfo {
   hint: string
 }
 
+/** 流程的目标服务器。应用目录、服务名、保留文件在各步骤的参数中设置。 */
 export interface Target {
   serverId: string
-  appDir: string
-  serviceName: string
-  keep: string
 }
 
 export interface Variable {
@@ -205,6 +203,8 @@ export interface ActionParam {
   /** 可从前面步骤产生的这类变量中选择 */
   accept?: OutputKind
   repoType?: RepoType
+  /** 新建步骤时沿用前面步骤中同名参数的值（如服务名、应用目录） */
+  inherit?: boolean
 }
 
 export interface ActionDef {

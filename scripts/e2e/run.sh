@@ -314,6 +314,7 @@ OSID=$(api POST /api/servers "$(ops_server login)" | jq -r .id)
 [ -n "$OSID" ] && [ "$OSID" != null ] || fail "添加 ops 服务器失败"
 R=$(sudo_test); [[ "$R" == ok* ]] || fail "测试连接时 sudo 密码验证未通过：$R"
 pass "测试连接：${R#ok }"
+# 故意用 1.0.3 的写法（流程级的 serviceName 和 {{Target.ServiceName}}）：接口保存时自动转换为流程变量
 OP=$(jq -n --arg sid "$OSID" '{name:"e2e-sudo",enabled:true,target:{serverId:$sid,serviceName:"myapp.service"},variables:[],steps:[
   {id:"ops-sudo",name:"自定义命令里的 sudo",enabled:true,action:"custom.remote",sharedSession:true,params:{command:"sudo -n id -u && echo hello | sudo tee /tmp/ops-sudo >/dev/null && sudo cat /tmp/ops-sudo && X=$(sudo -n id -un) && echo \"sub=$X\" && { sudo -n cat; echo \"stdin-end\"; }",remoteTimeout:"true"}},
   {id:"ops-stop",name:"停止服务",enabled:true,action:"service.stop",params:{service:"{{Target.ServiceName}}",wait:"10"}}]}')

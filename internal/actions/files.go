@@ -15,15 +15,66 @@ var (
 	// extractStageParam 解压的目标：服务器上的固定目录（sudoers 中授权的覆盖命令需要固定路径）。
 	extractStageParam = Param{Key: "stage", Label: "暂存目录", Type: TPath, Default: "{{RemoteTmpDir}}/stage", Required: true, Remote: true,
 		Help: "服务器上的临时目录，每次解压前会清空；保持固定路径，便于为覆盖命令配置 sudo 授权"}
-	appDirParam = Param{Key: "appDir", Label: "应用目录", Type: TPath, Default: "{{Target.AppDir}}", Required: true, Remote: true,
-		Help: "默认使用流程中配置的应用目录"}
+	appDirParam = Param{Key: "appDir", Label: "应用目录", Type: TPath, Required: true, Remote: true, Inherit: true, Placeholder: "如 /var/www/myapp",
+		Help: "服务器上应用所在的目录。新建步骤时沿用前面步骤中的应用目录"}
 	sudoParam = Param{Key: "sudo", Label: "使用 sudo", Type: TBool, Default: "true", Help: "应用目录属于 root 或其他用户时需要；登录用户为 root 时自动忽略"}
+	keepParam = Param{Key: "keep", Label: "保留文件", Type: TTextarea, Placeholder: "每行一个，如 appsettings.Production.json、logs/、wwwroot/uploads",
+		Help: "目标机上这些文件或目录不会被覆盖：解压后先从暂存目录中移除。应用目录内的相对路径，支持 * 和 ?；不含 / 时按文件名匹配"}
 )
 
 // isWithinRemote 判断 p 是否等于 dir 或位于 dir 之下（远程 POSIX 路径）。
 func isWithinRemote(p, dir string) bool {
 	p, dir = path.Clean(p), path.Clean(dir)
 	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
+}
+
+// AppDirs 流程中启用的步骤使用的应用目录（预览覆盖、备份、覆盖等步骤的「应用目录」，已解析，按步骤顺序去重）。
+// 解压前会清空暂存目录，暂存目录不能与其中任何一个重叠。
+func AppDirs(res *render.Resolver) []string {
+	return paramValues(res, "appDir")
+}
+
+// paramValues 流程中启用的步骤里某个参数的值（已解析，按步骤顺序去重；无法解析或为空的跳过）。
+func paramValues(res *render.Resolver, key string) []string {
+	var out []string
+	seen := map[string]bool{}
+	p := res.Pipeline()
+	for i := range p.Steps {
+		s := &p.Steps[i]
+		a := Get(s.Action)
+		if !s.Enabled || a == nil || a.Param(key) == nil {
+			continue
+		}
+		tpl, ok := s.Params[key]
+		if !ok {
+			tpl = a.Param(key).Default
+		}
+		real, _, err := res.Expand(tpl, render.ModeRaw)
+		if real = strings.TrimSpace(real); err == nil && real != "" && !seen[real] {
+			seen[real] = true
+			out = append(out, real)
+		}
+	}
+	return out
+}
+
+// overlapsAppDir 暂存目录与哪个应用目录重叠（相同或互相包含），没有时返回空。
+func overlapsAppDir(stage string, res *render.Resolver) string {
+	for _, app := range AppDirs(res) {
+		if isWithinRemote(app, stage) || isWithinRemote(stage, app) {
+			return app
+		}
+	}
+	return ""
+}
+
+// checkKeep 保留文件规则必须是应用目录内的相对路径。
+func checkKeep(c *Check) {
+	for _, k := range c.V.Lines("keep") {
+		if strings.HasPrefix(k, "/") || strings.Contains(k, "..") {
+			c.Error("params.keep", "的保留文件规则 %q 应为应用目录内的相对路径", k)
+		}
+	}
 }
 
 func countRemoteFiles(x *Env, dir Pair) (int, bool) {
@@ -43,7 +94,7 @@ var remoteExtract = &Action{
 	Behavior: []string{
 		"执行前：检查服务器上的包文件；清空暂存目录（不会触碰应用目录）",
 		"执行：tar -xzf 解压到暂存目录",
-		"执行后：按流程中的「保留文件」规则，从暂存目录移除这些文件，保证目标机上的同名文件不被覆盖",
+		"执行后：按本步骤的「保留文件」规则，从暂存目录移除这些文件，保证目标机上的同名文件不被覆盖",
 		"执行后：列出暂存目录中的每个文件与大小",
 		"产生变量 RemoteStageDir（暂存目录），「预览覆盖」「覆盖到应用目录」可以直接选择",
 		"判断：包文件不存在、解压失败或解压后为空时失败",
@@ -52,10 +103,12 @@ var remoteExtract = &Action{
 		{Key: "package", Label: "远程包文件", Type: TPath, Default: "{{RemotePackage}}", Required: true, Remote: true, Accept: OutRemoteFile,
 			Help: "选择「上传文件」产生的 RemotePackage"},
 		extractStageParam,
+		keepParam,
 	},
 	Output:  &Output{Name: "RemoteStageDir", Label: "服务器上的暂存目录", Kind: OutRemoteDir, Remote: true, Param: "stage"},
 	Timeout: 300,
 	check: func(c *Check) {
+		checkKeep(c)
 		stage := c.V.Get("stage")
 		if stage == "" {
 			return
@@ -63,16 +116,16 @@ var remoteExtract = &Action{
 		if why := unsafeRemoteDir(stage); why != "" {
 			c.Error("params.stage", "的暂存目录 %s %s（解压前会被清空）", stage, why)
 		}
-		if app, _, err := c.Res.Lookup("Target.AppDir"); err == nil && app != "" && (isWithinRemote(app, stage) || isWithinRemote(stage, app)) {
-			c.Error("params.stage", "的暂存目录不能是应用目录，也不能与应用目录互相包含（解压前会被清空）")
+		if app := overlapsAppDir(stage, c.Res); app != "" {
+			c.Error("params.stage", "的暂存目录不能是应用目录，也不能与应用目录 %s 互相包含（解压前会被清空）", app)
 		}
 	},
 	plan: func(p *Plan) {
 		stage := p.V.Pair("stage")
 		p.Remote(Sh("rm -rf %s && mkdir -p %s", stage, stage), "清空暂存目录")
 		p.Remote(Sh("tar -xzf %s -C %s", p.V.Pair("package"), stage), "")
-		if len(p.Keep) > 0 {
-			p.Remote(pruneCmd(stage, p.Keep), "移除保留文件")
+		if keep := p.V.Lines("keep"); len(keep) > 0 {
+			p.Remote(pruneCmd(stage, keep), "移除保留文件")
 		}
 		p.Remote(Sh("cd %s && find . -type f -exec wc -c {} +", stage), "列出文件")
 	},
@@ -105,7 +158,7 @@ func runExtract(x *Env) Result {
 	if why := unsafeRemoteDir(stage.Real); why != "" {
 		return Failed("暂存目录 %s %s，不能清空", stage.Masked, why)
 	}
-	if app, _, err := x.Res.Lookup("Target.AppDir"); err == nil && app != "" && (isWithinRemote(app, stage.Real) || isWithinRemote(stage.Real, app)) {
+	if app := overlapsAppDir(stage.Real, x.Res); app != "" {
 		return Failed("暂存目录 %s 与应用目录 %s 重叠，不能清空", stage.Masked, app)
 	}
 	x.Info("准备把 %s 解压到暂存目录 %s", pkg.Masked, stage.Masked)
@@ -129,8 +182,8 @@ func runExtract(x *Env) Result {
 		}
 		return procFailure("解压失败", r)
 	}
-	if len(x.Keep) > 0 {
-		r := x.Remote(pruneCmd(stage, x.Keep), RunOpts{Capture: true, Quiet: true, Note: "移除保留文件"})
+	if keep := x.V.Lines("keep"); len(keep) > 0 {
+		r := x.Remote(pruneCmd(stage, keep), RunOpts{Capture: true, Quiet: true, Note: "移除保留文件"})
 		if !r.OK() {
 			return procFailure("移除保留文件失败", r)
 		}
@@ -143,7 +196,7 @@ func runExtract(x *Env) Result {
 		if len(removed) > 0 {
 			x.Info("包中含有 %d 个「保留文件」，已从暂存目录移除，目标机上的同名文件不会被覆盖：%s", len(removed), listPreview(removed, 10))
 		} else {
-			x.Info("包中没有「保留文件」（%s）", strings.Join(x.Keep, "、"))
+			x.Info("包中没有「保留文件」（%s）", strings.Join(keep, "、"))
 		}
 	}
 	list := x.Remote(Sh("cd %s && find . -type f -exec wc -c {} +", stage), RunOpts{Capture: true, Quiet: true, Note: "列出文件"})
@@ -328,7 +381,7 @@ var remoteDeploy = &Action{
 	ID: "remote.deploy", Name: "覆盖到应用目录", Title: "覆盖并列出变化", Kind: model.KindRemote,
 	Summary: "把暂存目录中的文件覆盖到应用目录，逐个列出实际被覆盖的文件",
 	Behavior: []string{
-		"执行前：确认服务已经停止（运行中的 .NET 程序会占用旧文件），确认暂存目录不为空",
+		"执行前：确认「检查的服务」已经停止（运行中的 .NET 程序会占用旧文件），确认暂存目录不为空",
 		"执行：rsync -a --checksum --itemize-changes 按内容覆盖；没有 rsync 时使用 cp -av",
 		"执行后：汇总新增、更新的文件数；不会删除应用目录中多出的文件（如日志、上传文件）",
 		"判断：服务仍在运行、暂存目录为空或复制失败时失败",
@@ -339,7 +392,9 @@ var remoteDeploy = &Action{
 			{"auto", "自动（优先 rsync，没有时使用 cp）"}, {"rsync", "rsync（逐文件列出变化）"}, {"cp", "cp -av"},
 		}},
 		sudoParam,
-		{Key: "requireStopped", Label: "覆盖前检查服务已停止", Type: TBool, Default: "true", Help: "检查流程中配置的服务；服务仍在运行时拒绝覆盖"},
+		{Key: "requireStopped", Label: "覆盖前检查服务已停止", Type: TBool, Default: "true", Help: "检查下面的服务；服务仍在运行时拒绝覆盖"},
+		{Key: "service", Label: "检查的服务", Type: TText, Inherit: true, Placeholder: "如 myapp.service",
+			Help: "systemd 服务单元名，一般与「停止服务」步骤相同；留空时不检查。新建步骤时沿用前面步骤中的服务名"},
 	},
 	Timeout: 600,
 	Confirm: true,
@@ -351,6 +406,12 @@ var remoteDeploy = &Action{
 		}
 		if st, app := c.V.Get("stage"), c.V.Get("appDir"); st != "" && app != "" && path.Clean(st) == path.Clean(app) {
 			c.Error("params.stage", "的暂存目录与应用目录相同")
+		}
+		if c.V.Bool("requireStopped") {
+			if c.V.Get("service") == "" {
+				c.Warn("params.service", "没有填写检查的服务，覆盖前不会确认服务已停止")
+			}
+			checkServiceName(c)
 		}
 	},
 	plan: func(p *Plan) {
@@ -386,7 +447,7 @@ func runDeploy(x *Env) Result {
 	}
 	x.Info("暂存目录中有 %d 个文件", n)
 	if x.V.Bool("requireStopped") {
-		if svc, _, err := x.Res.Lookup("Target.ServiceName"); err == nil && svc != "" && x.Has("systemctl") {
+		if svc := x.V.Get("service"); svc != "" && x.Has("systemctl") {
 			st, r := showUnit(x, P(svc))
 			if r.Err != nil {
 				return Failed("%v", r.Err)

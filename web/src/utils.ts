@@ -51,8 +51,6 @@ export const builtinVars: { name: string; desc: string }[] = [
   { name: 'Target.Host', desc: '服务器地址' },
   { name: 'Target.Port', desc: 'SSH 端口' },
   { name: 'Target.User', desc: '登录用户' },
-  { name: 'Target.AppDir', desc: '应用目录（流程中配置）' },
-  { name: 'Target.ServiceName', desc: '服务名（流程中配置）' },
 ]
 
 function pad(n: number, w = 2) {
@@ -226,6 +224,12 @@ export function stepFromAction(def: ActionDef, ctx?: StepContext): Step {
       const hit = [...outs].reverse().find((o) => o.kind === p.accept)
       if (hit) params[p.key] = `{{${hit.name}}}`
     }
+    // 服务名、应用目录等：沿用前面最近一个步骤中同名参数的值（前面没有时看后面的步骤）
+    for (const p of def.params) {
+      if (!p.inherit) continue
+      const from = [...[...ctx.before].reverse(), ...ctx.all].find((st) => (st.params?.[p.key] || '').trim() !== '')
+      if (from) params[p.key] = from.params[p.key]
+    }
   }
   if (def.output) {
     const taken = ctx ? [...stepOutputs(ctx.all, ctx.idx).map((o) => o.name), ...ctx.variables.map((v) => v.name)] : []
@@ -253,7 +257,7 @@ export function blankPipeline(): Pipeline {
     name: '',
     description: '',
     enabled: true,
-    target: { serverId: '', appDir: '', serviceName: '', keep: '' },
+    target: { serverId: '' },
     variables: [],
     steps: [],
   }

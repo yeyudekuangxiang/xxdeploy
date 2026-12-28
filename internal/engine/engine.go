@@ -1108,12 +1108,6 @@ func (e *Engine) runStep(ctx context.Context, run *activeRun, x *model.Execution
 	if x.Snapshot.Server != nil {
 		serverName = x.Snapshot.Server.Name
 	}
-	var keep []string
-	for _, k := range x.Snapshot.Target.KeepList() {
-		if real, _, err := res.Expand(k, render.ModeRaw); err == nil && strings.TrimSpace(real) != "" {
-			keep = append(keep, strings.TrimSpace(real))
-		}
-	}
 	var vals *actions.Values
 	var resolveErr error
 	if act != nil {
@@ -1122,7 +1116,7 @@ func (e *Engine) runStep(ctx context.Context, run *activeRun, x *model.Execution
 		}
 		vals, resolveErr = actions.Resolve(act, s, res)
 		var lines []string
-		for _, c := range actions.Commands(act, vals, s, res, keep) {
+		for _, c := range actions.Commands(act, vals, s, res) {
 			line := whereLabel(c.Where, serverName) + " " + c.Cmd
 			if c.Note != "" {
 				line += "    # " + c.Note
@@ -1217,7 +1211,7 @@ func (e *Engine) runStep(ctx context.Context, run *activeRun, x *model.Execution
 	sctx, cancel := context.WithTimeout(ctx, time.Duration(timeoutS)*time.Second)
 	defer cancel()
 	env := &actions.Env{
-		Ctx: sctx, Step: s, Action: act, V: vals, Res: res, Log: lw, Target: target, Repo: repo, Keep: keep,
+		Ctx: sctx, Step: s, Action: act, V: vals, Res: res, Log: lw, Target: target, Repo: repo,
 		ExecID: x.ID, ExecTime: x.CreatedAt,
 		SetVersion: func(v string) {
 			if x.Version == "" && v != "" {

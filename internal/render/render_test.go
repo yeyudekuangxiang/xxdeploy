@@ -47,10 +47,11 @@ func TestSplitWords(t *testing.T) {
 
 func testPipeline() *model.Pipeline {
 	return &model.Pipeline{
-		Name:   "demo",
-		Target: model.Target{AppDir: "/var/www/{{AppName}}", ServiceName: "{{AppName}}.service"},
+		Name: "demo",
 		Variables: []model.Variable{
 			{Name: "AppName", Value: "myapp", Source: model.SourcePlain},
+			{Name: "AppDir", Value: "/var/www/{{AppName}}", Source: model.SourcePlain},
+			{Name: "ServiceName", Value: "{{AppName}}.service", Source: model.SourcePlain},
 			{Name: "Tmp", Value: "/tmp/{{AppName}}-upgrade", Source: model.SourcePlain},
 			{Name: "Stage", Value: "{{Tmp}}/stage", Source: model.SourcePlain},
 			{Name: "Weird", Value: "a b;c", Source: model.SourcePlain},
@@ -79,7 +80,7 @@ func testEnv() Env {
 
 func TestExpandNestedAndQuote(t *testing.T) {
 	r := NewResolver(testPipeline(), testEnv())
-	real, masked, err := r.Expand("rm -rf {{Stage}} && echo {{Weird}} {{Weird|raw}} {{Target.AppDir}}", ModeShell)
+	real, masked, err := r.Expand("rm -rf {{Stage}} && echo {{Weird}} {{Weird|raw}} {{AppDir}}", ModeShell)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,9 +94,13 @@ func TestExpandNestedAndQuote(t *testing.T) {
 	if _, _, err := r.Expand("{{Nope}}", ModeRaw); err == nil || !strings.Contains(err.Error(), "未定义") {
 		t.Fatalf("expected undefined error, got %v", err)
 	}
-	ts, _, _ := r.Expand("{{ExecutionTime}}/{{ExecutionId}}/{{Target.ServiceName}}/{{Target.Name}}/{{Target.User}}@{{Target.Host}}:{{Target.Port}}", ModeRaw)
+	ts, _, _ := r.Expand("{{ExecutionTime}}/{{ExecutionId}}/{{ServiceName}}/{{Target.Name}}/{{Target.User}}@{{Target.Host}}:{{Target.Port}}", ModeRaw)
 	if ts != "20250101-080000/20250101-000000-abcd/myapp.service/app01/deploy@10.0.0.10:2222" {
 		t.Fatalf("builtins: %q", ts)
+	}
+	// 1.0.3 及以前的 Target.AppDir 不再是内置变量（读取流程时已改为流程变量，见 model.Pipeline.Normalize）
+	if _, _, err := r.Expand("{{Target.AppDir}}", ModeRaw); err == nil {
+		t.Fatal("Target.AppDir should no longer be a builtin")
 	}
 	// 没有选择服务器时 Target.Host 为空
 	env := testEnv()

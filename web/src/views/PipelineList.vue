@@ -22,7 +22,7 @@ const filtered = computed(() => {
   const k = keyword.value.trim().toLowerCase()
   if (!k) return list.value
   return list.value.filter((p) =>
-    [p.name, p.description, p.server?.name, p.server?.host, p.target.serviceName].some((x) => (x || '').toLowerCase().includes(k)),
+    [p.name, p.description, p.server?.name, p.server?.host].some((x) => (x || '').toLowerCase().includes(k)),
   )
 })
 

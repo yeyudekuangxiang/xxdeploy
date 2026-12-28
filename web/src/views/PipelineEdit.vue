@@ -323,8 +323,8 @@ const builtinText = builtinVars.map((b) => `{{${b.name}}} ${b.desc}`).join('\n')
         </el-card>
       </el-col>
       <el-col :span="15">
-        <el-card shadow="never" class="section-card" header="部署目标">
-          <el-form label-width="90px">
+        <el-card shadow="never" class="section-card" header="目标服务器">
+          <el-form label-width="70px">
             <el-form-item label="服务器" :required="needsServer">
               <div class="srv-row">
                 <el-select v-model="p.target.serverId" clearable filterable placeholder="选择在「服务器」页面配置好的服务器" style="flex: 1">
@@ -340,15 +340,7 @@ const builtinText = builtinVars.map((b) => `{{${b.name}}} ${b.desc}`).join('\n')
                 <router-link v-else :to="{ name: 'servers' }">主机指纹未确认，请到服务器页面测试连接</router-link>
               </div>
               <div v-else-if="needsServer" class="form-hint" style="color: #dc2626">流程中有在服务器上执行的步骤，请选择服务器</div>
-            </el-form-item>
-            <el-row :gutter="12">
-              <el-col :span="14"><el-form-item label="应用目录"><el-input v-model="p.target.appDir" class="mono" placeholder="/var/www/myapp" /></el-form-item></el-col>
-              <el-col :span="10"><el-form-item label="服务名" label-width="60px"><el-input v-model="p.target.serviceName" class="mono" placeholder="myapp.service" /></el-form-item></el-col>
-            </el-row>
-            <el-form-item label="保留文件">
-              <el-input v-model="p.target.keep" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" class="mono"
-                placeholder="每行一个，如 appsettings.Production.json、logs/、wwwroot/uploads" />
-              <div class="form-hint">目标机上这些文件或目录不会被覆盖（包里即使有也会在解压后移除）。支持 * 和 ?；不含 / 时按文件名匹配。</div>
+              <div v-else class="form-hint">在服务器上执行的步骤都连接这台服务器。应用目录、服务名、保留文件在各步骤中设置。</div>
             </el-form-item>
           </el-form>
         </el-card>
